@@ -9,7 +9,7 @@ import { supabase } from "@/lib/supabase";
 type Ponto = {
   x: number;
   y: number;
-  p: number; // pressão (0 a 1)
+  p: number;
 };
 
 type Traco = {
@@ -20,12 +20,22 @@ type Traco = {
   pontos: Ponto[];
 };
 
+type ImagemLousa = {
+  id: string;
+  dataUrl: string;
+  x: number;
+  y: number;
+  largura: number;
+  altura: number;
+};
+
 type FundoPagina = "branco" | "pautado" | "quadriculado";
 
 type PaginaLousa = {
   id: string;
   fundo: FundoPagina;
   tracos: Traco[];
+  imagens?: ImagemLousa[];
 };
 
 type EstadoLousa = {
@@ -64,20 +74,27 @@ const CORES = [
 ];
 
 const ESPESSURAS = [
-  { label: "Fina", valor: 2.5 },
-  { label: "Média", valor: 4.5 },
-  { label: "Grossa", valor: 8 },
+  { label: "Extra fina", valor: 0.9 },
+  { label: "Fina", valor: 1.6 },
+  { label: "Média", valor: 3.0 },
+  { label: "Grossa", valor: 5.5 },
 ];
+
+const ICE_SERVERS: RTCConfiguration = {
+  iceServers: [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+  ],
+};
 
 function estadoInicial(): EstadoLousa {
   return {
-    paginas: [{ id: "pag-1", fundo: "quadriculado", tracos: [] }],
+    paginas: [{ id: "pag-1", fundo: "quadriculado", tracos: [], imagens: [] }],
     paginaAtual: 0,
     alunoPodeEscrever: true,
   };
 }
 
-// Gera um PDF multipágina válido (sem dependências externas) a partir de imagens JPEG
 function gerarPdfDeDataUrls(imagensJpeg: string[]): Blob {
   const encoder = new TextEncoder();
   const partes: Uint8Array[] = [];
@@ -101,8 +118,6 @@ function gerarPdfDeDataUrls(imagensJpeg: string[]): Blob {
   }
 
   const n = imagensJpeg.length;
-  // Objetos: 1=Catalog, 2=Pages, depois para cada página i (0..n-1):
-  // Page = 3 + i*3, Content = 4 + i*3, Image = 5 + i*3
   escreverTexto("%PDF-1.4\n");
 
   iniciarObjeto(1);
@@ -112,7 +127,6 @@ function gerarPdfDeDataUrls(imagensJpeg: string[]): Blob {
   iniciarObjeto(2);
   escreverTexto(`<< /Type /Pages /Kids [${kids}] /Count ${n} >>\nendobj\n`);
 
-  // A4 paisagem em pontos (842 x 595)
   const pdfW = 842;
   const pdfH = 595;
 
@@ -135,7 +149,9 @@ function gerarPdfDeDataUrls(imagensJpeg: string[]): Blob {
 
     const streamCmd = `q ${pdfW} 0 0 ${pdfH} 0 0 cm /Im${i} Do Q\n`;
     iniciarObjeto(contentId);
-    escreverTexto(`<< /Length ${streamCmd.length} >>\nstream\n${streamCmd}endstream\nendobj\n`);
+    escreverTexto(
+      `<< /Length ${streamCmd.length} >>\nstream\n${streamCmd}endstream\nendobj\n`,
+    );
 
     iniciarObjeto(imgId);
     escreverTexto(
@@ -164,12 +180,14 @@ function desenharPaginaNoCanvas(
   pagina: PaginaLousa,
   largura: number,
   altura: number,
+  cacheImagens?: Map<string, HTMLImageElement>,
+  imagemSelecionadaId?: string | null,
 ) {
   ctx.save();
   ctx.fillStyle = "#FFFFFF";
   ctx.fillRect(0, 0, largura, altura);
 
-  // Fundo pautado ou quadriculado
+  // 1. Fundo pautado ou quadriculado
   if (pagina.fundo === "quadriculado") {
     ctx.strokeStyle = "#E2E8F0";
     ctx.lineWidth = 1;
@@ -198,7 +216,23 @@ function desenharPaginaNoCanvas(
     }
   }
 
-  // Traços
+  // 2. Imagens inseridas (ficam atrás da escrita para o professor riscar por cima!)
+  for (const imgObj of pagina.imagens || []) {
+    const htmlImg = cacheImagens?.get(imgObj.id);
+    if (htmlImg && htmlImg.complete && htmlImg.naturalWidth > 0) {
+      ctx.drawImage(htmlImg, imgObj.x, imgObj.y, imgObj.largura, imgObj.altura);
+    }
+    if (imagemSelecionadaId === imgObj.id) {
+      ctx.save();
+      ctx.strokeStyle = "#1566A0";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(imgObj.x, imgObj.y, imgObj.largura, imgObj.altura);
+      ctx.restore();
+    }
+  }
+
+  // 3. Traços da caneta e marca-texto
   for (const traco of pagina.tracos) {
     if (traco.pontos.length === 0) continue;
     ctx.save();
@@ -208,7 +242,7 @@ function desenharPaginaNoCanvas(
     if (traco.ferramenta === "marcatexto") {
       ctx.globalAlpha = 0.28;
       ctx.strokeStyle = traco.cor;
-      ctx.lineWidth = traco.espessura * 3.5;
+      ctx.lineWidth = Math.max(12, traco.espessura * 5);
     } else {
       ctx.globalAlpha = 1;
       ctx.strokeStyle = traco.cor;
@@ -219,7 +253,7 @@ function desenharPaginaNoCanvas(
       const pt = traco.pontos[0];
       ctx.fillStyle = traco.cor;
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, (ctx.lineWidth || 3) / 2, 0, Math.PI * 2);
+      ctx.arc(pt.x, pt.y, (ctx.lineWidth || 1.5) / 2, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
       continue;
@@ -229,7 +263,7 @@ function desenharPaginaNoCanvas(
       const p0 = traco.pontos[i - 1];
       const p1 = traco.pontos[i];
       if (traco.ferramenta === "caneta") {
-        const fatorPressao = 0.55 + (p1.p || 0.5) * 0.9;
+        const fatorPressao = 0.65 + (p1.p || 0.5) * 0.7;
         ctx.lineWidth = traco.espessura * fatorPressao;
       }
       ctx.beginPath();
@@ -254,41 +288,91 @@ export default function SalaAulaOnlinePage() {
   const [carregando, setCarregando] = useState(true);
   const [erroAcesso, setErroAcesso] = useState("");
   const [aula, setAula] = useState<DadosAula | null>(null);
-  const [papelNaSala, setPapelNaSala] = useState<"professor" | "aluno" | null>(null);
-  const [alunoParticipanteId, setAlunoParticipanteId] = useState<string | null>(null);
+  const [papelNaSala, setPapelNaSala] = useState<"professor" | "aluno" | null>(
+    null,
+  );
+  const [alunoParticipanteId, setAlunoParticipanteId] = useState<string | null>(
+    null,
+  );
 
   // Estado da Lousa
   const [lousa, setLousa] = useState<EstadoLousa>(estadoInicial());
   const lousaRef = useRef<EstadoLousa>(estadoInicial());
-  const [ferramenta, setFerramenta] = useState<"caneta" | "marcatexto" | "borracha">("caneta");
+  const [ferramenta, setFerramenta] = useState<
+    "caneta" | "marcatexto" | "borracha" | "mover_imagem"
+  >("caneta");
   const [cor, setCor] = useState("#08364E");
-  const [espessura, setEspessura] = useState(2.5);
+  const [espessura, setEspessura] = useState(1.6);
+  const [imagemSelecionadaId, setImagemSelecionadaId] = useState<string | null>(
+    null,
+  );
   const [salvandoPdf, setSalvandoPdf] = useState(false);
   const [encerrando, setEncerrando] = useState(false);
   const [statusSync, setStatusSync] = useState("Conectado");
 
+  // Vídeo / Áudio (WebRTC)
+  const [cameraLigada, setCameraLigada] = useState(false);
+  const [micLigado, setMicLigado] = useState(false);
+  const [temVideoRemoto, setTemVideoRemoto] = useState(false);
+  const [erroMidia, setErroMidia] = useState("");
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const peerRef = useRef<RTCPeerConnection | null>(null);
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cacheImagensRef = useRef>(new Map());
   const desenhandoRef = useRef(false);
   const tracoAtualRef = useRef<Traco | null>(null);
+  const arrastandoImgRef = useRef<{
+    id: string;
+    offsetX: number;
+    offsetY: number;
+  } | null>(null);
   const channelRef = useRef<any>(null);
   const saveTimeoutRef = useRef<any>(null);
-
-  useEffect(() => {
-    lousaRef.current = lousa;
-    renderizarCanvas();
-  }, [lousa]);
 
   const renderizarCanvas = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    const pag = lousaRef.current.paginas[lousaRef.current.paginaAtual] || lousaRef.current.paginas[0];
+    const pag =
+      lousaRef.current.paginas[lousaRef.current.paginaAtual] ||
+      lousaRef.current.paginas[0];
     if (!pag) return;
-    desenharPaginaNoCanvas(ctx, pag, LARGURA_BASE, ALTURA_BASE);
-  }, []);
 
-  // Persistência no banco (debounce de 1.5s para não sobrecarregar)
+    // Garante pré-carregamento das imagens da página no cache
+    let aguardandoLoad = false;
+    for (const img of pag.imagens || []) {
+      if (!cacheImagensRef.current.has(img.id)) {
+        const el = new Image();
+        el.src = img.dataUrl;
+        el.onload = () => renderizarCanvas();
+        cacheImagensRef.current.set(img.id, el);
+        aguardandoLoad = true;
+      }
+    }
+
+    desenharPaginaNoCanvas(
+      ctx,
+      pag,
+      LARGURA_BASE,
+      ALTURA_BASE,
+      cacheImagensRef.current,
+      imagemSelecionadaId,
+    );
+    if (aguardandoLoad) {
+      setTimeout(() => renderizarCanvas(), 60);
+    }
+  }, [imagemSelecionadaId]);
+
+  useEffect(() => {
+    lousaRef.current = lousa;
+    renderizarCanvas();
+  }, [lousa, renderizarCanvas]);
+
   const agendarPersistencia = useCallback(
     (novoEstado: EstadoLousa) => {
       if (!aulaId) return;
@@ -329,7 +413,9 @@ export default function SalaAulaOnlinePage() {
       } = await supabase.auth.getSession();
 
       if (!session?.user) {
-        setErroAcesso("Faça login na Sala do(a) Aluno(a) ou Sala do(a) Professor(a) antes de entrar.");
+        setErroAcesso(
+          "Faça login na Sala do(a) Aluno(a) ou Sala do(a) Professor(a) antes de entrar.",
+        );
         setCarregando(false);
         return;
       }
@@ -352,7 +438,6 @@ export default function SalaAulaOnlinePage() {
 
       const aulaTipada = aulaData as unknown as DadosAula;
 
-      // Verifica se é o professor da aula
       const { data: perfil } = await supabase
         .from("perfis_acesso")
         .select("professor_id, papel")
@@ -368,7 +453,6 @@ export default function SalaAulaOnlinePage() {
       ) {
         papelDetectado = "professor";
       } else {
-        // Verifica se o usuário tem acesso a algum aluno participante da aula
         const { data: acessos } = await supabase
           .from("acessos_aluno")
           .select("aluno_id")
@@ -405,18 +489,23 @@ export default function SalaAulaOnlinePage() {
       setPapelNaSala(papelDetectado);
       setAlunoParticipanteId(alunoIdEncontrado);
 
-      if (aulaTipada.lousa_estado && aulaTipada.lousa_estado.paginas?.length > 0) {
+      if (
+        aulaTipada.lousa_estado &&
+        aulaTipada.lousa_estado.paginas?.length > 0
+      ) {
         setLousa(aulaTipada.lousa_estado);
       }
 
-      // Registra horário de entrada se ainda não houver
       const agoraIso = new Date().toISOString();
       if (papelDetectado === "professor") {
         const upd: Record<string, unknown> = { ultimo_ping_prof: agoraIso };
         if (!aulaTipada.hora_entrada_prof) {
           upd.hora_entrada_prof = agoraIso;
         }
-        if (aulaTipada.status === "agendada" || aulaTipada.status === "solicitada") {
+        if (
+          aulaTipada.status === "agendada" ||
+          aulaTipada.status === "solicitada"
+        ) {
           upd.status = "confirmada";
         }
         await supabase.from("aulas").update(upd).eq("id", aulaId);
@@ -442,7 +531,61 @@ export default function SalaAulaOnlinePage() {
     iniciarSala();
   }, [aulaId]);
 
-  // Canal Realtime para sincronizar lousa entre professor e aluno
+  // Configura conexão WebRTC (câmera e áudio P2P)
+  const criarPeerConnection = useCallback(() => {
+    if (peerRef.current) return peerRef.current;
+
+    const pc = new RTCPeerConnection(ICE_SERVERS);
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate && channelRef.current) {
+        channelRef.current.send({
+          type: "broadcast",
+          event: "webrtc_ice",
+          payload: { candidate: event.candidate },
+        });
+      }
+    };
+
+    pc.ontrack = (event) => {
+      if (remoteVideoRef.current && event.streams[0]) {
+        remoteVideoRef.current.srcObject = event.streams[0];
+        setTemVideoRemoto(true);
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (
+        pc.connectionState === "disconnected" ||
+        pc.connectionState === "failed" ||
+        pc.connectionState === "closed"
+      ) {
+        setTemVideoRemoto(false);
+      }
+    };
+
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((track) => {
+        pc.addTrack(track, localStreamRef.current!);
+      });
+    }
+
+    peerRef.current = pc;
+    return pc;
+  }, []);
+
+  const iniciarChamadaWebRTC = useCallback(async () => {
+    const pc = criarPeerConnection();
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "webrtc_offer",
+      payload: { offer },
+    });
+  }, [criarPeerConnection]);
+
+  // Canal Realtime para Lousa + Sinalização de Vídeo
   useEffect(() => {
     if (!aulaId || !papelNaSala) return;
 
@@ -456,15 +599,52 @@ export default function SalaAulaOnlinePage() {
           setLousa(payload as EstadoLousa);
         }
       })
+      .on("broadcast", { event: "webrtc_ready" }, async () => {
+        if (localStreamRef.current) {
+          await iniciarChamadaWebRTC();
+        }
+      })
+      .on("broadcast", { event: "webrtc_offer" }, async ({ payload }) => {
+        if (!payload?.offer) return;
+        const pc = criarPeerConnection();
+        await pc.setRemoteDescription(new RTCSessionDescription(payload.offer));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        channel.send({
+          type: "broadcast",
+          event: "webrtc_answer",
+          payload: { answer },
+        });
+      })
+      .on("broadcast", { event: "webrtc_answer" }, async ({ payload }) => {
+        if (!payload?.answer || !peerRef.current) return;
+        await peerRef.current.setRemoteDescription(
+          new RTCSessionDescription(payload.answer),
+        );
+      })
+      .on("broadcast", { event: "webrtc_ice" }, async ({ payload }) => {
+        if (!payload?.candidate || !peerRef.current) return;
+        try {
+          await peerRef.current.addIceCandidate(
+            new RTCIceCandidate(payload.candidate),
+          );
+        } catch {
+          // Ignora candidatos fora de ordem
+        }
+      })
       .subscribe((status) => {
         if (status === "SUBSCRIBED") {
           setStatusSync("Conectado em tempo real");
+          channel.send({
+            type: "broadcast",
+            event: "webrtc_ready",
+            payload: {},
+          });
         }
       });
 
     channelRef.current = channel;
 
-    // Heartbeat a cada 30 segundos
     const pingInterval = setInterval(async () => {
       const agoraIso = new Date().toISOString();
       if (papelNaSala === "professor") {
@@ -482,11 +662,177 @@ export default function SalaAulaOnlinePage() {
 
     return () => {
       clearInterval(pingInterval);
+      localStreamRef.current?.getTracks().forEach((t) => t.stop());
+      peerRef.current?.close();
       supabase.removeChannel(channel);
     };
-  }, [aulaId, papelNaSala]);
+  }, [aulaId, papelNaSala, criarPeerConnection, iniciarChamadaWebRTC]);
 
-  // Coordenadas normalizadas para o canvas (1400x900)
+  async function alternarCameraOuMic(alvo: "camera" | "mic") {
+    setErroMidia("");
+    try {
+      if (!localStreamRef.current) {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: true,
+          audio: true,
+        });
+        localStreamRef.current = stream;
+
+        // Deixa ativo apenas o que o usuário clicou agora
+        stream.getVideoTracks().forEach((t) => {
+          t.enabled = alvo === "camera";
+        });
+        stream.getAudioTracks().forEach((t) => {
+          t.enabled = alvo === "mic";
+        });
+
+        setCameraLigada(alvo === "camera");
+        setMicLigado(alvo === "mic");
+
+        if (localVideoRef.current) {
+          localVideoRef.current.srcObject = stream;
+        }
+
+        const pc = criarPeerConnection();
+        stream.getTracks().forEach((track) => {
+          pc.addTrack(track, stream);
+        });
+        await iniciarChamadaWebRTC();
+        return;
+      }
+
+      const stream = localStreamRef.current;
+      if (alvo === "camera") {
+        const novoEstado = !cameraLigada;
+        stream.getVideoTracks().forEach((t) => {
+          t.enabled = novoEstado;
+        });
+        setCameraLigada(novoEstado);
+      } else {
+        const novoEstado = !micLigado;
+        stream.getAudioTracks().forEach((t) => {
+          t.enabled = novoEstado;
+        });
+        setMicLigado(novoEstado);
+      }
+    } catch {
+      setErroMidia(
+        "Não foi possível acessar câmera/microfone. Verifique as permissões do navegador.",
+      );
+    }
+  }
+
+  // Insere imagem (via upload ou Ctrl+V) redimensionada para caber bem na lousa
+  const adicionarImagemNaLousa = useCallback(
+    (file: File) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const rawDataUrl = reader.result as string;
+        const imgTemp = new Image();
+        imgTemp.onload = () => {
+          // Compacta em JPEG para trafegar rápido no Realtime e no banco
+          const maxDim = 900;
+          let w = imgTemp.naturalWidth;
+          let h = imgTemp.naturalHeight;
+          if (w > maxDim || h > maxDim) {
+            const ratio = Math.min(maxDim / w, maxDim / h);
+            w = Math.round(w * ratio);
+            h = Math.round(h * ratio);
+          }
+
+          const tempCanvas = document.createElement("canvas");
+          tempCanvas.width = w;
+          tempCanvas.height = h;
+          const tCtx = tempCanvas.getContext("2d")!;
+          tCtx.fillStyle = "#FFFFFF";
+          tCtx.fillRect(0, 0, w, h);
+          tCtx.drawImage(imgTemp, 0, 0, w, h);
+          const compactDataUrl = tempCanvas.toDataURL("image/jpeg", 0.82);
+
+          // Tamanho inicial proporcional na lousa (máx 650px de largura)
+          const escalaInicial = Math.min(1, 650 / w);
+          const largFinal = Math.round(w * escalaInicial);
+          const altFinal = Math.round(h * escalaInicial);
+
+          const novaImg: ImagemLousa = {
+            id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            dataUrl: compactDataUrl,
+            x: Math.round((LARGURA_BASE - largFinal) / 2),
+            y: 60,
+            largura: largFinal,
+            altura: altFinal,
+          };
+
+          const paginas = [...lousaRef.current.paginas];
+          const pagAtual = { ...paginas[lousaRef.current.paginaAtual] };
+          pagAtual.imagens = [...(pagAtual.imagens || []), novaImg];
+          paginas[lousaRef.current.paginaAtual] = pagAtual;
+
+          const novoEstado = { ...lousaRef.current, paginas };
+          setLousa(novoEstado);
+          setImagemSelecionadaId(novaImg.id);
+          emitirEstadoRealtime(novoEstado);
+        };
+        imgTemp.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    },
+    [emitirEstadoRealtime],
+  );
+
+  // Suporte a colar print (Ctrl+V) direto na lousa
+  useEffect(() => {
+    function handlePaste(e: ClipboardEvent) {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type.startsWith("image/")) {
+          const blob = items[i].getAsFile();
+          if (blob) {
+            e.preventDefault();
+            adicionarImagemNaLousa(blob);
+            break;
+          }
+        }
+      }
+    }
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [adicionarImagemNaLousa]);
+
+  function redimensionarImagemSelecionada(fator: number) {
+    if (!imagemSelecionadaId) return;
+    const paginas = [...lousaRef.current.paginas];
+    const pagAtual = { ...paginas[lousaRef.current.paginaAtual] };
+    pagAtual.imagens = (pagAtual.imagens || []).map((img) =>
+      img.id === imagemSelecionadaId
+        ? {
+            ...img,
+            largura: Math.max(120, Math.round(img.largura * fator)),
+            altura: Math.max(80, Math.round(img.altura * fator)),
+          }
+        : img,
+    );
+    paginas[lousaRef.current.paginaAtual] = pagAtual;
+    const novoEstado = { ...lousaRef.current, paginas };
+    setLousa(novoEstado);
+    emitirEstadoRealtime(novoEstado);
+  }
+
+  function removerImagemSelecionada() {
+    if (!imagemSelecionadaId) return;
+    const paginas = [...lousaRef.current.paginas];
+    const pagAtual = { ...paginas[lousaRef.current.paginaAtual] };
+    pagAtual.imagens = (pagAtual.imagens || []).filter(
+      (img) => img.id !== imagemSelecionadaId,
+    );
+    paginas[lousaRef.current.paginaAtual] = pagAtual;
+    const novoEstado = { ...lousaRef.current, paginas };
+    setImagemSelecionadaId(null);
+    setLousa(novoEstado);
+    emitirEstadoRealtime(novoEstado);
+  }
+
   function obterPontoCanvas(e: React.PointerEvent<HTMLCanvasElement>): Ponto {
     const canvas = canvasRef.current!;
     const rect = canvas.getBoundingClientRect();
@@ -507,6 +853,34 @@ export default function SalaAulaOnlinePage() {
     if (!podeDesenhar) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = obterPontoCanvas(e);
+
+    // Modo mover/selecionar imagem
+    if (ferramenta === "mover_imagem") {
+      const pagAtual = lousaRef.current.paginas[lousaRef.current.paginaAtual];
+      const imgs = pagAtual?.imagens || [];
+      // Busca de cima para baixo
+      const clicada = [...imgs]
+        .reverse()
+        .find(
+          (img) =>
+            pt.x >= img.x &&
+            pt.x <= img.x + img.largura &&
+            pt.y >= img.y &&
+            pt.y <= img.y + img.altura,
+        );
+
+      if (clicada) {
+        setImagemSelecionadaId(clicada.id);
+        arrastandoImgRef.current = {
+          id: clicada.id,
+          offsetX: pt.x - clicada.x,
+          offsetY: pt.y - clicada.y,
+        };
+      } else {
+        setImagemSelecionadaId(null);
+      }
+      return;
+    }
 
     if (ferramenta === "borracha") {
       apagarPertoDe(pt);
@@ -534,8 +908,29 @@ export default function SalaAulaOnlinePage() {
   }
 
   function handlePointerMove(e: React.PointerEvent<HTMLCanvasElement>) {
-    if (!desenhandoRef.current || !podeDesenhar) return;
+    if (!podeDesenhar) return;
     const pt = obterPontoCanvas(e);
+
+    if (ferramenta === "mover_imagem" && arrastandoImgRef.current) {
+      const { id, offsetX, offsetY } = arrastandoImgRef.current;
+      const paginas = [...lousaRef.current.paginas];
+      const pagAtual = { ...paginas[lousaRef.current.paginaAtual] };
+      pagAtual.imagens = (pagAtual.imagens || []).map((img) =>
+        img.id === id
+          ? {
+              ...img,
+              x: Math.round(pt.x - offsetX),
+              y: Math.round(pt.y - offsetY),
+            }
+          : img,
+      );
+      paginas[lousaRef.current.paginaAtual] = pagAtual;
+      lousaRef.current = { ...lousaRef.current, paginas };
+      renderizarCanvas();
+      return;
+    }
+
+    if (!desenhandoRef.current) return;
 
     if (ferramenta === "borracha") {
       apagarPertoDe(pt);
@@ -548,6 +943,13 @@ export default function SalaAulaOnlinePage() {
   }
 
   function handlePointerUp() {
+    if (arrastandoImgRef.current) {
+      arrastandoImgRef.current = null;
+      setLousa({ ...lousaRef.current });
+      emitirEstadoRealtime(lousaRef.current);
+      return;
+    }
+
     if (!desenhandoRef.current) return;
     desenhandoRef.current = false;
     tracoAtualRef.current = null;
@@ -555,7 +957,7 @@ export default function SalaAulaOnlinePage() {
   }
 
   function apagarPertoDe(pt: Ponto) {
-    const raio = 24;
+    const raio = 18;
     let mudou = false;
     const paginas = [...lousaRef.current.paginas];
     const pagAtual = { ...paginas[lousaRef.current.paginaAtual] };
@@ -591,8 +993,13 @@ export default function SalaAulaOnlinePage() {
   function limparPagina() {
     if (!podeDesenhar) return;
     const paginas = [...lousaRef.current.paginas];
-    const pagAtual = { ...paginas[lousaRef.current.paginaAtual], tracos: [] };
+    const pagAtual = {
+      ...paginas[lousaRef.current.paginaAtual],
+      tracos: [],
+      imagens: [],
+    };
     paginas[lousaRef.current.paginaAtual] = pagAtual;
+    setImagemSelecionadaId(null);
     const novoEstado = { ...lousaRef.current, paginas };
     setLousa(novoEstado);
     emitirEstadoRealtime(novoEstado);
@@ -612,8 +1019,11 @@ export default function SalaAulaOnlinePage() {
       ...lousaRef.current.paginas,
       {
         id: `pag-${Date.now()}`,
-        fundo: lousaRef.current.paginas[lousaRef.current.paginaAtual]?.fundo || "quadriculado",
+        fundo:
+          lousaRef.current.paginas[lousaRef.current.paginaAtual]?.fundo ||
+          "quadriculado",
         tracos: [],
+        imagens: [],
       },
     ];
     const novoEstado = {
@@ -621,6 +1031,7 @@ export default function SalaAulaOnlinePage() {
       paginas,
       paginaAtual: paginas.length - 1,
     };
+    setImagemSelecionadaId(null);
     setLousa(novoEstado);
     emitirEstadoRealtime(novoEstado);
   }
@@ -628,6 +1039,7 @@ export default function SalaAulaOnlinePage() {
   function irParaPagina(idx: number) {
     if (idx < 0 || idx >= lousaRef.current.paginas.length) return;
     const novoEstado = { ...lousaRef.current, paginaAtual: idx };
+    setImagemSelecionadaId(null);
     setLousa(novoEstado);
     emitirEstadoRealtime(novoEstado);
   }
@@ -642,7 +1054,9 @@ export default function SalaAulaOnlinePage() {
     emitirEstadoRealtime(novoEstado);
   }
 
-  async function gerarESalvarPdf(baixarLocalmente: boolean): Promise<string | null> {
+  async function gerarESalvarPdf(
+    baixarLocalmente: boolean,
+  ): Promise<string | null> {
     if (!aula) return null;
     setSalvandoPdf(true);
 
@@ -654,7 +1068,28 @@ export default function SalaAulaOnlinePage() {
 
       const imagens: string[] = [];
       for (const pag of lousaRef.current.paginas) {
-        desenharPaginaNoCanvas(ctx, pag, LARGURA_BASE, ALTURA_BASE);
+        // Garante que todas as imagens da página estejam carregadas antes de desenhar
+        for (const img of pag.imagens || []) {
+          if (!cacheImagensRef.current.has(img.id)) {
+            await new Promise<void>((resolve) => {
+              const el = new Image();
+              el.onload = () => {
+                cacheImagensRef.current.set(img.id, el);
+                resolve();
+              };
+              el.onerror = () => resolve();
+              el.src = img.dataUrl;
+            });
+          }
+        }
+        desenharPaginaNoCanvas(
+          ctx,
+          pag,
+          LARGURA_BASE,
+          ALTURA_BASE,
+          cacheImagensRef.current,
+          null,
+        );
         imagens.push(offscreen.toDataURL("image/jpeg", 0.88));
       }
 
@@ -705,7 +1140,6 @@ export default function SalaAulaOnlinePage() {
     const agoraIso = new Date().toISOString();
 
     if (papelNaSala === "professor") {
-      // Gera e salva o PDF da lousa antes de sair
       await gerarESalvarPdf(false);
 
       const { data: atual } = await supabase
@@ -718,7 +1152,8 @@ export default function SalaAulaOnlinePage() {
       const diffMin = Math.max(
         1,
         Math.round(
-          (new Date(agoraIso).getTime() - new Date(inicioRef).getTime()) / 60000,
+          (new Date(agoraIso).getTime() - new Date(inicioRef).getTime()) /
+            60000,
         ),
       );
 
@@ -810,10 +1245,35 @@ export default function SalaAulaOnlinePage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] text-emerald-300 hidden sm:inline">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] text-emerald-300 hidden md:inline">
             ● {statusSync}
           </span>
+
+          {/* Controles de Câmera e Microfone */}
+          <button
+            type="button"
+            onClick={() => alternarCameraOuMic("camera")}
+            className={`text-xs font-medium px-3 py-1.5 rounded-lg transition-colors ${
+              cameraLigada
+                ? "bg-emerald-500 text-white"
+                : "bg-white/15 hover:bg-white/25 text-white"
+            }`}
+          >
+            {cameraLigada ? "📹 Câmera ON" : "📷 Ligar Câmera"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => alternarCameraOuMic("mic")}
+            className={`text-xs font-medium px-3 py-1.5 rounded-lg transition-colors ${
+              micLigado
+                ? "bg-emerald-500 text-white"
+                : "bg-white/15 hover:bg-white/25 text-white"
+            }`}
+          >
+            {micLigado ? "🎙️ Mic ON" : "🔇 Ligar Mic"}
+          </button>
 
           <button
             type="button"
@@ -839,14 +1299,22 @@ export default function SalaAulaOnlinePage() {
         </div>
       </header>
 
+      {erroMidia && (
+        <div className="bg-red-50 border-b border-red-200 px-4 py-1.5 text-xs text-red-700 text-center">
+          {erroMidia}
+        </div>
+      )}
+
       {/* Barra de ferramentas da lousa */}
       <div className="bg-white border-b border-slate-200 px-4 py-2 flex flex-wrap items-center justify-between gap-2">
-        {/* Ferramentas e cores */}
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             disabled={!podeDesenhar}
-            onClick={() => setFerramenta("caneta")}
+            onClick={() => {
+              setFerramenta("caneta");
+              setImagemSelecionadaId(null);
+            }}
             className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border ${
               ferramenta === "caneta"
                 ? "bg-[#08364E] text-white border-[#08364E]"
@@ -858,7 +1326,10 @@ export default function SalaAulaOnlinePage() {
           <button
             type="button"
             disabled={!podeDesenhar}
-            onClick={() => setFerramenta("marcatexto")}
+            onClick={() => {
+              setFerramenta("marcatexto");
+              setImagemSelecionadaId(null);
+            }}
             className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border ${
               ferramenta === "marcatexto"
                 ? "bg-amber-500 text-white border-amber-500"
@@ -870,7 +1341,10 @@ export default function SalaAulaOnlinePage() {
           <button
             type="button"
             disabled={!podeDesenhar}
-            onClick={() => setFerramenta("borracha")}
+            onClick={() => {
+              setFerramenta("borracha");
+              setImagemSelecionadaId(null);
+            }}
             className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border ${
               ferramenta === "borracha"
                 ? "bg-slate-700 text-white border-slate-700"
@@ -882,6 +1356,74 @@ export default function SalaAulaOnlinePage() {
 
           <span className="h-5 w-px bg-slate-200 mx-1" />
 
+          {/* Inserir Imagem ou Colar Print */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) adicionarImagemNaLousa(f);
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            disabled={!podeDesenhar}
+            onClick={() => fileInputRef.current?.click()}
+            title="Você também pode dar Print Screen e apertar Ctrl+V direto na lousa"
+            className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100"
+          >
+            🖼️ Imagem (ou Ctrl+V)
+          </button>
+
+          {(paginaObj?.imagens?.length || 0) > 0 && (
+            <button
+              type="button"
+              disabled={!podeDesenhar}
+              onClick={() => setFerramenta("mover_imagem")}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border ${
+                ferramenta === "mover_imagem"
+                  ? "bg-[#1566A0] text-white border-[#1566A0]"
+                  : "bg-white text-slate-700 border-slate-200"
+              }`}
+            >
+              ✥ Mover Imagem
+            </button>
+          )}
+
+          {imagemSelecionadaId && (
+            <div className="flex items-center gap-1 bg-blue-50 border border-blue-200 rounded-lg px-2 py-1">
+              <button
+                type="button"
+                onClick={() => redimensionarImagemSelecionada(1.15)}
+                className="text-xs font-bold text-[#08364E] px-1.5 hover:bg-blue-100 rounded"
+                title="Aumentar imagem"
+              >
+                +
+              </button>
+              <button
+                type="button"
+                onClick={() => redimensionarImagemSelecionada(0.85)}
+                className="text-xs font-bold text-[#08364E] px-1.5 hover:bg-blue-100 rounded"
+                title="Diminuir imagem"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                onClick={removerImagemSelecionada}
+                className="text-xs text-red-600 font-medium px-1.5 hover:bg-red-100 rounded"
+                title="Remover imagem"
+              >
+                Remover
+              </button>
+            </div>
+          )}
+
+          <span className="h-5 w-px bg-slate-200 mx-1" />
+
           {/* Cores */}
           {CORES.map((c) => (
             <button
@@ -890,10 +1432,14 @@ export default function SalaAulaOnlinePage() {
               title={c.nome}
               onClick={() => {
                 setCor(c.hex);
-                if (ferramenta === "borracha") setFerramenta("caneta");
+                if (ferramenta === "borracha" || ferramenta === "mover_imagem") {
+                  setFerramenta("caneta");
+                }
               }}
               className={`h-6 w-6 rounded-full border-2 transition-transform ${
-                cor === c.hex && ferramenta !== "borracha"
+                cor === c.hex &&
+                ferramenta !== "borracha" &&
+                ferramenta !== "mover_imagem"
                   ? "scale-110 border-slate-900"
                   : "border-white shadow"
               }`}
@@ -908,7 +1454,10 @@ export default function SalaAulaOnlinePage() {
             <button
               key={esp.valor}
               type="button"
-              onClick={() => setEspessura(esp.valor)}
+              onClick={() => {
+                setEspessura(esp.valor);
+                if (ferramenta === "mover_imagem") setFerramenta("caneta");
+              }}
               className={`px-2 py-1 rounded text-[11px] border ${
                 espessura === esp.valor
                   ? "bg-slate-800 text-white border-slate-800"
@@ -935,7 +1484,7 @@ export default function SalaAulaOnlinePage() {
             onClick={limparPagina}
             className="px-2.5 py-1.5 rounded-lg text-xs border border-slate-200 text-red-600 hover:bg-red-50"
           >
-            Limpar página
+            Limpar
           </button>
         </div>
 
@@ -998,23 +1547,90 @@ export default function SalaAulaOnlinePage() {
         </div>
       </div>
 
-      {/* Área da Lousa */}
-      <div className="flex-1 p-3 sm:p-5 flex items-center justify-center overflow-auto">
-        <div className="w-full max-w-6xl bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden">
-          <canvas
-            ref={canvasRef}
-            width={LARGURA_BASE}
-            height={ALTURA_BASE}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            style={{ touchAction: "none" }}
-            className={`w-full h-auto block ${
-              podeDesenhar ? "cursor-crosshair" : "cursor-not-allowed"
-            }`}
-          />
+      {/* Área Principal: Lousa + Painel Lateral de Vídeo */}
+      <div className="flex-1 p-3 sm:p-4 flex flex-col lg:flex-row gap-4 overflow-auto">
+        {/* Lousa */}
+        <div className="flex-1 flex items-start justify-center">
+          <div className="w-full max-w-6xl bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden">
+            <canvas
+              ref={canvasRef}
+              width={LARGURA_BASE}
+              height={ALTURA_BASE}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              style={{ touchAction: "none" }}
+              className={`w-full h-auto block ${
+                ferramenta === "mover_imagem"
+                  ? "cursor-move"
+                  : podeDesenhar
+                    ? "cursor-crosshair"
+                    : "cursor-not-allowed"
+              }`}
+            />
+          </div>
         </div>
+
+        {/* Painel Lateral de Vídeo (Professor & Aluno) */}
+        <aside className="w-full lg:w-64 flex-shrink-0 flex flex-row lg:flex-col gap-3">
+          {/* Vídeo Remoto (outro participante) */}
+          <div className="flex-1 lg:flex-none bg-slate-900 rounded-2xl overflow-hidden relative aspect-video shadow border border-slate-800 flex items-center justify-center">
+            <video
+              ref={remoteVideoRef}
+              autoPlay
+              playsInline
+              className={`w-full h-full object-cover ${
+                temVideoRemoto ? "block" : "hidden"
+              }`}
+            />
+            {!temVideoRemoto && (
+              <div className="text-center px-3">
+                <p className="text-xs text-white/70 font-medium">
+                  {papelNaSala === "professor"
+                    ? aula.alunos?.nome || "Aluno(a)"
+                    : aula.professores?.nome || "Professor(a)"}
+                </p>
+                <p className="text-[11px] text-white/40 mt-0.5">
+                  Câmera desligada
+                </p>
+              </div>
+            )}
+            <span className="absolute bottom-2 left-2 bg-black/60 text-white text-[10px] px-2 py-0.5 rounded">
+              {papelNaSala === "professor" ? "Aluno(a)" : "Professor(a)"}
+            </span>
+          </div>
+
+          {/* Vídeo Local (você) */}
+          <div className="flex-1 lg:flex-none bg-slate-900 rounded-2xl overflow-hidden relative aspect-video shadow border border-slate-800 flex items-center justify-center">
+            <video
+              ref={localVideoRef}
+              autoPlay
+              muted
+              playsInline
+              className={`w-full h-full object-cover scale-x-[-1] ${
+                cameraLigada ? "block" : "hidden"
+              }`}
+            />
+            {!cameraLigada && (
+              <div className="text-center px-3">
+                <p className="text-xs text-white/70 font-medium">Você</p>
+                <p className="text-[11px] text-white/40 mt-0.5">
+                  Clique em &ldquo;Ligar Câmera&rdquo; acima
+                </p>
+              </div>
+            )}
+            <span className="absolute bottom-2 left-2 bg-black/60 text-white text-[10px] px-2 py-0.5 rounded">
+              Você ({papelNaSala === "professor" ? "Prof." : "Aluno"})
+            </span>
+          </div>
+
+          <div className="hidden lg:block bg-white rounded-2xl p-3 border border-slate-200 text-[11px] text-slate-500 leading-relaxed">
+            <p className="font-semibold text-slate-700 mb-1">Dicas rápidas:</p>
+            <p>• Dê <strong>Print Screen</strong> em um exercício e aperte <strong>Ctrl+V</strong> para colar na lousa.</p>
+            <p className="mt-1">• Use <strong>Mover Imagem</strong> para reposicionar ou redimensionar (+ / −) a figura.</p>
+          </div>
+        </aside>
       </div>
     </div>
   );
