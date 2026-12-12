@@ -99,6 +99,12 @@ export const Header = () => {
             >
               Sala do(a) Aluno(a)
             </Link>
+            <Link
+              href="/sala-do-professor"
+              className="rounded-lg border border-[#08364E] px-4 py-2 text-[#08364E] font-medium transition-colors hover:bg-slate-50"
+            >
+              Sala do(a) Professor(a)
+            </Link>
           </nav>
         </div>
 
@@ -127,6 +133,13 @@ export const Header = () => {
               onClick={() => setMenuAberto(false)}
             >
               Sala do(a) Aluno(a)
+            </Link>
+            <Link
+              href="/sala-do-professor"
+              className="rounded-md border border-[#08364E] px-3 py-2.5 text-[#08364E] font-medium transition-colors hover:bg-slate-50 mt-2 text-center"
+              onClick={() => setMenuAberto(false)}
+            >
+              Sala do(a) Professor(a)
             </Link>
           </nav>
         )}

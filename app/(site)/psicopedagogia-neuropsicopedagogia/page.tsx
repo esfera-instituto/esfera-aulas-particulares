@@ -59,9 +59,9 @@ const areas = [
 const etapas = [
   {
     numero: "01",
-    titulo: "Anamnese com os pais",
+    titulo: "Primeira consulta (Anamnese)",
     descricao:
-      "Primeiro encontro de 50 minutos com os pais (no Espaço ESFERA, em domicílio ou on-line) conduzido pelo especialista titular para escuta do histórico escolar.",
+      "Encontro inicial de 50 minutos diretamente com o especialista (no Espaço ESFERA, em domicílio ou on-line) para escuta clínica e alinhamento do plano.",
   },
   {
     numero: "02",

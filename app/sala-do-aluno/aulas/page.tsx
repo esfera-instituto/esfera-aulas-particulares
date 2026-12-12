@@ -22,6 +22,9 @@ type Aula = {
   local_bairro: string | null;
   local_cidade: string | null;
   local_estado: string | null;
+  pin_inicio?: string | null;
+  pin_fim?: string | null;
+  lousa_pdf_url?: string | null;
   alunos?: { nome: string };
   professores?: { nome: string; telefone: string | null };
 };
@@ -90,7 +93,7 @@ function formatarLocalTexto(aula: {
 }
 
 const CAMPOS_AULA =
-  "id, data_hora, disciplina, local, status, duracao_minutos_real, aluno_id, quantidade_alunos, local_rua, local_numero, local_complemento, local_bairro, local_cidade, local_estado, alunos(nome), professores(nome, telefone)";
+  "id, data_hora, disciplina, local, status, duracao_minutos_real, aluno_id, quantidade_alunos, local_rua, local_numero, local_complemento, local_bairro, local_cidade, local_estado, pin_inicio, pin_fim, lousa_pdf_url, alunos(nome), professores(nome, telefone)";
 
 export default function AulasAlunoPage() {
   const [carregandoSessao, setCarregandoSessao] = useState(true);
@@ -294,6 +297,50 @@ export default function AulasAlunoPage() {
           {aula.duracao_minutos_real &&
             ` · ${formatarDuracao(aula.duracao_minutos_real)}`}
         </p>
+        {(aula.local === "espaco_esfera" || aula.local === "domicilio") &&
+          ["solicitada", "agendada", "confirmada"].includes(aula.status) &&
+          (aula.pin_inicio || aula.pin_fim) && (
+            <div className="mt-2.5 bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex items-center justify-between text-xs">
+              <span>
+                PIN Início:{" "}
+                <strong className="text-[#08364E] text-sm tracking-wider">
+                  {aula.pin_inicio || "—"}
+                </strong>
+              </span>
+              <span>
+                PIN Fim:{" "}
+                <strong className="text-[#08364E] text-sm tracking-wider">
+                  {aula.pin_fim || "—"}
+                </strong>
+              </span>
+            </div>
+          )}
+
+        {aula.local === "online" &&
+          ["solicitada", "agendada", "confirmada"].includes(aula.status) && (
+            <div className="mt-2.5">
+              <a
+                href={`/sala-aula/${aula.id}`}
+                className="inline-flex items-center bg-[#08364E] hover:bg-[#0a4a6a] text-white text-xs font-semibold px-3.5 py-2 rounded-lg transition-colors"
+              >
+                Entrar na Sala Online →
+              </a>
+            </div>
+          )}
+
+        {aula.lousa_pdf_url && (
+          <div className="mt-2">
+            <a
+              href={aula.lousa_pdf_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-block text-xs text-[#08364E] font-medium hover:underline"
+            >
+              📄 Baixar anotações da lousa (PDF)
+            </a>
+          </div>
+        )}
+
         {aula.professores?.telefone && (
           <a
             href={`https://wa.me/55${aula.professores.telefone.replace(/\D/g, "")}`}

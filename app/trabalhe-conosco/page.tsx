@@ -459,10 +459,46 @@ export default function TrabalheConoscoPage() {
               ))}
             </div>
 
-            <div className="rounded-2xl px-5 py-4 bg-white/5 border border-white/10 mb-4">
-              <p className="text-xs font-medium text-white/60 uppercase tracking-wide mb-3">
-                Bônus por aula em grupo
+            <div className="rounded-2xl px-5 py-4 bg-white/10 border border-white/10 mb-6">
+              <p className="text-sm font-medium text-white mb-1">
+                Psicopedagogia &amp; Neuropsicopedagogia
               </p>
+              <p className="text-xs text-white/40 mb-3">
+                Valores pagos por sessão clínica realizada
+              </p>
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-white/60">Sessão on-line (50 min)</span>
+                  <span className="text-white font-medium">
+                    {formatarMoeda(120)}
+                    <span className="text-white/40 font-normal">/sessão</span>
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-white/60">
+                    Sessão presencial (Espaço ESFERA ou domicílio)
+                  </span>
+                  <span className="text-white font-medium">
+                    {formatarMoeda(150)}
+                    <span className="text-white/40 font-normal">/sessão</span>
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-white/60">
+                    Visita escolar presencial
+                  </span>
+                  <span className="text-white font-medium">
+                    {formatarMoeda(170)}
+                    <span className="text-white/40 font-normal">/visita</span>
+                  </span>
+                </div>
+              </div>
+              <p className="text-xs text-white/40 leading-relaxed mt-3">
+                Valores presenciais já incluem R$ 30,00 de auxílio deslocamento.
+                Visita escolar on-line: R$ 140,00. Entrega de Parecer Técnico
+                na avaliação completa: +R$ 150,00.
+              </p>
+            </div>
               <div className="flex flex-col gap-2">
                 {bonusGrupo.map((b) => (
                   <div

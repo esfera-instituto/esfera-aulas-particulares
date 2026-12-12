@@ -31,6 +31,10 @@ type ProximaAula = {
   local_bairro: string | null;
   local_cidade: string | null;
   local_estado: string | null;
+  pin_inicio?: string | null;
+  pin_fim?: string | null;
+  hora_entrada_prof?: string | null;
+  hora_saida_prof?: string | null;
   professores?: { nome: string; telefone: string | null };
 };
 
@@ -130,7 +134,7 @@ function formatarLocalTexto(aula: {
 }
 
 const CAMPOS_PROXIMA_AULA =
-  "id, data_hora, disciplina, local, status, aluno_id, quantidade_alunos, local_rua, local_numero, local_complemento, local_bairro, local_cidade, local_estado, professores(nome, telefone)";
+  "id, data_hora, disciplina, local, status, aluno_id, quantidade_alunos, local_rua, local_numero, local_complemento, local_bairro, local_cidade, local_estado, pin_inicio, pin_fim, hora_entrada_prof, hora_saida_prof, professores(nome, telefone)";
 
 type AulaDashboard = AulaPreco & {
   id: string;
@@ -956,6 +960,41 @@ export default function SalaDoAlunoPage() {
                     {LABEL_STATUS_AULA[proximaAula.status] ||
                       proximaAula.status}
                   </p>
+
+                  {(proximaAula.local === "espaco_esfera" ||
+                    proximaAula.local === "domicilio") &&
+                    (proximaAula.pin_inicio || proximaAula.pin_fim) && (
+                      <div className="mt-3 bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-4">
+                        <div>
+                          <span className="text-[11px] text-slate-500 block">
+                            PIN de Início
+                          </span>
+                          <span className="text-lg font-bold tracking-widest text-[#08364E]">
+                            {proximaAula.pin_inicio || "—"}
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[11px] text-slate-500 block">
+                            PIN de Encerramento
+                          </span>
+                          <span className="text-lg font-bold tracking-widest text-[#08364E]">
+                            {proximaAula.pin_fim || "—"}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                  {proximaAula.local === "online" && (
+                    <div className="mt-3">
+                      <a
+                        href={`/sala-aula/${proximaAula.id}`}
+                        className="inline-flex items-center justify-center bg-[#08364E] hover:bg-[#0a4a6a] text-white text-xs font-semibold px-4 py-2.5 rounded-lg transition-colors"
+                      >
+                        Entrar na Sala Online (Lousa Digital) →
+                      </a>
+                    </div>
+                  )}
+
                   {proximaAula.professores?.telefone && (
                     <a
                       href={`https://wa.me/55${proximaAula.professores.telefone.replace(/\D/g, "")}`}
