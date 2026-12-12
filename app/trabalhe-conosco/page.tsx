@@ -499,6 +499,11 @@ export default function TrabalheConoscoPage() {
                 na avaliação completa: +R$ 150,00.
               </p>
             </div>
+
+            <div className="rounded-2xl px-5 py-4 bg-white/5 border border-white/10 mb-4">
+              <p className="text-xs font-medium text-white/60 uppercase tracking-wide mb-3">
+                Bônus para aulas em grupo
+              </p>
               <div className="flex flex-col gap-2">
                 {bonusGrupo.map((b) => (
                   <div
