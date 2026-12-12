@@ -322,7 +322,7 @@ export default function SalaAulaOnlinePage() {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const cacheImagensRef = useRef>(new Map());
+  const cacheImagensRef = useRef(new Map());
   const desenhandoRef = useRef(false);
   const tracoAtualRef = useRef<Traco | null>(null);
   const arrastandoImgRef = useRef<{
