@@ -634,7 +634,7 @@ export default function SalaDoProfessorPage() {
                                 }}
                                 className="border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium px-3.5 py-2.5 rounded-lg transition-colors"
                               >
-                                Iniciar sem PIN (aluno não forneceu)
+                                Iniciar sem PIN (aluno(a) não forneceu)
                               </button>
                             </>
                           ) : (
@@ -651,7 +651,7 @@ export default function SalaDoProfessorPage() {
                                 onClick={() => {
                                   if (
                                     confirm(
-                                      "Confirmar encerramento da aula sem PIN (aluno não forneceu o código)?",
+                                      "Confirmar encerramento da aula sem PIN (aluno(a) não forneceu o código)?",
                                     )
                                   ) {
                                     confirmarRegistroAula(true, { aula, tipo: "fim" });
@@ -659,7 +659,7 @@ export default function SalaDoProfessorPage() {
                                 }}
                                 className="border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium px-3.5 py-2.5 rounded-lg transition-colors"
                               >
-                                Encerrar sem PIN (aluno não forneceu)
+                                Encerrar sem PIN (aluno(a) não forneceu)
                               </button>
                             </>
                           )}
@@ -736,8 +736,8 @@ export default function SalaDoProfessorPage() {
 
             <label className="text-xs text-gray-600 font-medium mb-1.5 block">
               {modalPin.tipo === "inicio"
-                ? "Digite o PIN de Início (4 dígitos) informado pelo aluno/responsável:"
-                : "Digite o PIN de Encerramento (4 dígitos) informado pelo aluno/responsável:"}
+                ? "Digite o PIN de Início (4 dígitos) informado pelo(a) aluno(a)/responsável:"
+                : "Digite o PIN de Encerramento (4 dígitos) informado pelo(a) aluno(a)/responsável:"}
             </label>
             <input
               type="text"
