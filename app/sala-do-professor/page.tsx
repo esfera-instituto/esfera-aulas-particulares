@@ -274,9 +274,13 @@ export default function SalaDoProfessorPage() {
     setErroPin("");
   }
 
-  async function confirmarRegistroAula(usarContingencia: boolean) {
-    if (!modalPin || !professorId) return;
-    const { aula, tipo } = modalPin;
+  async function confirmarRegistroAula(
+    usarContingencia: boolean,
+    alvoDireto?: { aula: AulaProfessor; tipo: "inicio" | "fim" },
+  ) {
+    const alvo = alvoDireto || modalPin;
+    if (!alvo || !professorId) return;
+    const { aula, tipo } = alvo;
     setErroPin("");
 
     if (!usarContingencia) {
@@ -609,21 +613,55 @@ export default function SalaDoProfessorPage() {
                               )}
                             </>
                           ) : !aula.hora_entrada_prof ? (
-                            <button
-                              type="button"
-                              onClick={() => abrirModalRegistro(aula, "inicio")}
-                              className="bg-[#08364E] hover:bg-[#0a4a6a] text-white text-xs font-semibold px-4 py-2.5 rounded-lg transition-colors"
-                            >
-                              Iniciar Aula (PIN)
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => abrirModalRegistro(aula, "inicio")}
+                                className="bg-[#08364E] hover:bg-[#0a4a6a] text-white text-xs font-semibold px-4 py-2.5 rounded-lg transition-colors"
+                              >
+                                Iniciar Aula (PIN)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (
+                                    confirm(
+                                      "Confirmar início da aula sem PIN (aluno não forneceu o código)?",
+                                    )
+                                  ) {
+                                    confirmarRegistroAula(true, { aula, tipo: "inicio" });
+                                  }
+                                }}
+                                className="border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium px-3.5 py-2.5 rounded-lg transition-colors"
+                              >
+                                Iniciar sem PIN (aluno não forneceu)
+                              </button>
+                            </>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => abrirModalRegistro(aula, "fim")}
-                              className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold px-4 py-2.5 rounded-lg transition-colors"
-                            >
-                              Encerrar Aula (PIN)
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => abrirModalRegistro(aula, "fim")}
+                                className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold px-4 py-2.5 rounded-lg transition-colors"
+                              >
+                                Encerrar Aula (PIN)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (
+                                    confirm(
+                                      "Confirmar encerramento da aula sem PIN (aluno não forneceu o código)?",
+                                    )
+                                  ) {
+                                    confirmarRegistroAula(true, { aula, tipo: "fim" });
+                                  }
+                                }}
+                                className="border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium px-3.5 py-2.5 rounded-lg transition-colors"
+                              >
+                                Encerrar sem PIN (aluno não forneceu)
+                              </button>
+                            </>
                           )}
                         </div>
                       </div>
