@@ -52,6 +52,8 @@ type DadosAula = {
   disciplina: string | null;
   data_hora: string;
   status: string;
+  quantidade_alunos: number;
+  acesso_livre?: boolean;
   hora_entrada_prof: string | null;
   hora_entrada_aluno: string | null;
   hora_saida_prof: string | null;
@@ -60,6 +62,19 @@ type DadosAula = {
   lousa_pdf_url: string | null;
   professores?: { nome: string };
   alunos?: { nome: string };
+};
+
+type ParticipanteOnline = {
+  peerId: string;
+  nome: string;
+  papel: "professor" | "aluno" | "convidado";
+};
+
+type VideoRemoto = {
+  peerId: string;
+  nome: string;
+  papel: string;
+  stream: MediaStream;
 };
 
 const LARGURA_BASE = 1400;
@@ -87,11 +102,11 @@ const ICE_SERVERS: RTCConfiguration = {
   ],
 };
 
-function estadoInicial(): EstadoLousa {
+function estadoInicial(permitirAluno = true): EstadoLousa {
   return {
     paginas: [{ id: "pag-1", fundo: "quadriculado", tracos: [], imagens: [] }],
     paginaAtual: 0,
-    alunoPodeEscrever: true,
+    alunoPodeEscrever: permitirAluno,
   };
 }
 
@@ -187,7 +202,6 @@ function desenharPaginaNoCanvas(
   ctx.fillStyle = "#FFFFFF";
   ctx.fillRect(0, 0, largura, altura);
 
-  // 1. Fundo pautado ou quadriculado
   if (pagina.fundo === "quadriculado") {
     ctx.strokeStyle = "#E2E8F0";
     ctx.lineWidth = 1;
@@ -216,7 +230,6 @@ function desenharPaginaNoCanvas(
     }
   }
 
-  // 2. Imagens inseridas (ficam atrás da escrita para o professor riscar por cima!)
   for (const imgObj of pagina.imagens || []) {
     const htmlImg = cacheImagens?.get(imgObj.id);
     if (htmlImg && htmlImg.complete && htmlImg.naturalWidth > 0) {
@@ -232,7 +245,6 @@ function desenharPaginaNoCanvas(
     }
   }
 
-  // 3. Traços da caneta e marca-texto
   for (const traco of pagina.tracos) {
     if (traco.pontos.length === 0) continue;
     ctx.save();
@@ -280,6 +292,29 @@ function desenharPaginaNoCanvas(
   ctx.restore();
 }
 
+function PlayerVideoRemoto({ video }: { video: VideoRemoto }) {
+  const ref = useRef(null as HTMLVideoElement | null);
+  useEffect(() => {
+    if (ref.current && video.stream) {
+      ref.current.srcObject = video.stream;
+    }
+  }, [video.stream]);
+
+  return (
+    <div className="bg-slate-900 rounded-2xl overflow-hidden relative aspect-video shadow border border-slate-800 flex items-center justify-center">
+      <video
+        ref={ref}
+        autoPlay
+        playsInline
+        className="w-full h-full object-cover"
+      />
+      <span className="absolute bottom-2 left-2 bg-black/65 text-white text-[10px] px-2 py-0.5 rounded">
+        {video.nome}
+      </span>
+    </div>
+  );
+}
+
 export default function SalaAulaOnlinePage() {
   const params = useParams();
   const router = useRouter();
@@ -287,57 +322,67 @@ export default function SalaAulaOnlinePage() {
 
   const [carregando, setCarregando] = useState(true);
   const [erroAcesso, setErroAcesso] = useState("");
-  const [aula, setAula] = useState<DadosAula | null>(null);
-  const [papelNaSala, setPapelNaSala] = useState<"professor" | "aluno" | null>(
-    null,
+  const [aula, setAula] = useState(null as DadosAula | null);
+  const [papelNaSala, setPapelNaSala] = useState(
+    null as "professor" | "aluno" | "convidado" | null,
   );
-  const [alunoParticipanteId, setAlunoParticipanteId] = useState<string | null>(
-    null,
+  const [meuNome, setMeuNome] = useState("");
+  const [alunoParticipanteId, setAlunoParticipanteId] = useState(
+    null as string | null,
   );
 
+  // Tela de entrada rápida para aula aberta (link promocional)
+  const [pedirNomeConvidado, setPedirNomeConvidado] = useState(false);
+  const [nomeConvidadoInput, setNomeConvidadoInput] = useState("");
+
   // Estado da Lousa
-  const [lousa, setLousa] = useState<EstadoLousa>(estadoInicial());
-  const lousaRef = useRef<EstadoLousa>(estadoInicial());
-  const [ferramenta, setFerramenta] = useState<
-    "caneta" | "marcatexto" | "borracha" | "mover_imagem"
-  >("caneta");
+  const [lousa, setLousa] = useState(estadoInicial(true));
+  const lousaRef = useRef(estadoInicial(true));
+  const [ferramenta, setFerramenta] = useState(
+    "caneta" as "caneta" | "marcatexto" | "borracha" | "mover_imagem",
+  );
   const [cor, setCor] = useState("#08364E");
   const [espessura, setEspessura] = useState(1.6);
-  const [imagemSelecionadaId, setImagemSelecionadaId] = useState<string | null>(
-    null,
+  const [imagemSelecionadaId, setImagemSelecionadaId] = useState(
+    null as string | null,
   );
   const [salvandoPdf, setSalvandoPdf] = useState(false);
   const [encerrando, setEncerrando] = useState(false);
   const [statusSync, setStatusSync] = useState("Conectado");
-  const [outroPresente, setOutroPresente] = useState(false);
-  const [avisoEntrada, setAvisoEntrada] = useState<string | null>(null);
-  const [aulaEncerradaModal, setAulaEncerradaModal] = useState<{
-    duracaoMin?: number | null;
-    pdfUrl?: string | null;
-  } | null>(null);
 
-  // Vídeo / Áudio (WebRTC)
+  // Presença e Encerramento
+  const [participantesOnline, setParticipantesOnline] = useState(
+    [] as ParticipanteOnline[],
+  );
+  const [avisoEntrada, setAvisoEntrada] = useState(null as string | null);
+  const [aulaEncerradaModal, setAulaEncerradaModal] = useState(
+    null as { duracaoMin?: number | null; pdfUrl?: string | null } | null,
+  );
+
+  // Vídeo / Áudio Multi-participante (WebRTC Mesh)
   const [cameraLigada, setCameraLigada] = useState(false);
   const [micLigado, setMicLigado] = useState(false);
-  const [temVideoRemoto, setTemVideoRemoto] = useState(false);
+  const [videosRemotos, setVideosRemotos] = useState([] as VideoRemoto[]);
   const [erroMidia, setErroMidia] = useState("");
-  const localVideoRef = useRef<HTMLVideoElement | null>(null);
-  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
-  const localStreamRef = useRef<MediaStream | null>(null);
-  const peerRef = useRef<RTCPeerConnection | null>(null);
 
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const myPeerIdRef = useRef(
+    `peer-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+  );
+  const localVideoRef = useRef(null as HTMLVideoElement | null);
+  const localStreamRef = useRef(null as MediaStream | null);
+  const peersMapRef = useRef(new Map());
+  const participantesMapRef = useRef(new Map());
+
+  const canvasRef = useRef(null as HTMLCanvasElement | null);
+  const fileInputRef = useRef(null as HTMLInputElement | null);
   const cacheImagensRef = useRef(new Map());
   const desenhandoRef = useRef(false);
-  const tracoAtualRef = useRef<Traco | null>(null);
-  const arrastandoImgRef = useRef<{
-    id: string;
-    offsetX: number;
-    offsetY: number;
-  } | null>(null);
-  const channelRef = useRef<any>(null);
-  const saveTimeoutRef = useRef<any>(null);
+  const tracoAtualRef = useRef(null as Traco | null);
+  const arrastandoImgRef = useRef(
+    null as { id: string; offsetX: number; offsetY: number } | null,
+  );
+  const channelRef = useRef(null as any);
+  const saveTimeoutRef = useRef(null as any);
 
   const renderizarCanvas = useCallback(() => {
     const canvas = canvasRef.current;
@@ -349,7 +394,6 @@ export default function SalaAulaOnlinePage() {
       lousaRef.current.paginas[0];
     if (!pag) return;
 
-    // Garante pré-carregamento das imagens da página no cache
     let aguardandoLoad = false;
     for (const img of pag.imagens || []) {
       if (!cacheImagensRef.current.has(img.id)) {
@@ -409,16 +453,48 @@ export default function SalaAulaOnlinePage() {
     [agendarPersistencia],
   );
 
-  // Inicializa sessão, valida permissão e registra entrada
+  // 1. Verifica sessão e permissões
   useEffect(() => {
     if (!aulaId) return;
 
     async function iniciarSala() {
+      const { data: aulaData, error } = await supabase
+        .from("aulas")
+        .select(
+          "id, codigo, professor_id, aluno_id, disciplina, data_hora, status, quantidade_alunos, acesso_livre, hora_entrada_prof, hora_entrada_aluno, hora_saida_prof, hora_saida_aluno, lousa_estado, lousa_pdf_url, professores(nome), alunos!aulas_aluno_id_fkey(nome)",
+        )
+        .eq("id", aulaId)
+        .single();
+
+      if (error || !aulaData) {
+        setErroAcesso("Aula não encontrada ou acesso não autorizado.");
+        setCarregando(false);
+        return;
+      }
+
+      const aulaTipada = aulaData as unknown as DadosAula;
+      setAula(aulaTipada);
+
       const {
         data: { session },
       } = await supabase.auth.getSession();
 
+      // Caso não esteja logado: se a aula for acesso_livre, pede apenas o nome
       if (!session?.user) {
+        if (aulaTipada.acesso_livre) {
+          if (
+            aulaTipada.lousa_estado &&
+            aulaTipada.lousa_estado.paginas?.length > 0
+          ) {
+            setLousa(aulaTipada.lousa_estado);
+          } else {
+            setLousa(estadoInicial(false));
+          }
+          setPedirNomeConvidado(true);
+          setCarregando(false);
+          return;
+        }
+
         setErroAcesso(
           "Faça login na Sala do(a) Aluno(a) ou Sala do(a) Professor(a) antes de entrar.",
         );
@@ -428,29 +504,14 @@ export default function SalaAulaOnlinePage() {
 
       const uid = session.user.id;
 
-      const { data: aulaData, error } = await supabase
-        .from("aulas")
-        .select(
-          "id, codigo, professor_id, aluno_id, disciplina, data_hora, status, hora_entrada_prof, hora_entrada_aluno, hora_saida_prof, hora_saida_aluno, lousa_estado, lousa_pdf_url, professores(nome), alunos!aulas_aluno_id_fkey(nome)",
-        )
-        .eq("id", aulaId)
-        .single();
-
-      if (error || !aulaData) {
-        setErroAcesso("Aula não encontrada.");
-        setCarregando(false);
-        return;
-      }
-
-      const aulaTipada = aulaData as unknown as DadosAula;
-
       const { data: perfil } = await supabase
         .from("perfis_acesso")
         .select("professor_id, papel")
         .eq("id", uid)
         .maybeSingle();
 
-      let papelDetectado: "professor" | "aluno" | null = null;
+      let papelDetectado: "professor" | "aluno" | "convidado" | null = null;
+      let nomeDetectado = "";
       let alunoIdEncontrado: string | null = null;
 
       if (
@@ -458,10 +519,11 @@ export default function SalaAulaOnlinePage() {
         perfil?.papel === "admin"
       ) {
         papelDetectado = "professor";
+        nomeDetectado = aulaTipada.professores?.nome || "Professor(a)";
       } else {
         const { data: acessos } = await supabase
           .from("acessos_aluno")
-          .select("aluno_id")
+          .select("aluno_id, alunos(nome)")
           .eq("auth_user_id", uid);
 
         const idsUsuario = (acessos || []).map((a) => a.aluno_id);
@@ -469,10 +531,15 @@ export default function SalaAulaOnlinePage() {
         if (aulaTipada.aluno_id && idsUsuario.includes(aulaTipada.aluno_id)) {
           papelDetectado = "aluno";
           alunoIdEncontrado = aulaTipada.aluno_id;
+          const reg = (acessos || []).find(
+            (a) => a.aluno_id === aulaTipada.aluno_id,
+          );
+          nomeDetectado =
+            (reg as any)?.alunos?.nome || aulaTipada.alunos?.nome || "Aluno(a)";
         } else if (idsUsuario.length > 0) {
           const { data: relGrupo } = await supabase
             .from("aula_alunos")
-            .select("aluno_id")
+            .select("aluno_id, alunos(nome)")
             .eq("aula_id", aulaId)
             .in("aluno_id", idsUsuario)
             .limit(1)
@@ -481,8 +548,14 @@ export default function SalaAulaOnlinePage() {
           if (relGrupo?.aluno_id) {
             papelDetectado = "aluno";
             alunoIdEncontrado = relGrupo.aluno_id;
+            nomeDetectado = (relGrupo as any)?.alunos?.nome || "Aluno(a)";
           }
         }
+      }
+
+      if (!papelDetectado && aulaTipada.acesso_livre) {
+        papelDetectado = "convidado";
+        nomeDetectado = session.user.email?.split("@")[0] || "Convidado(a)";
       }
 
       if (!papelDetectado) {
@@ -491,21 +564,23 @@ export default function SalaAulaOnlinePage() {
         return;
       }
 
-      setAula(aulaTipada);
       setPapelNaSala(papelDetectado);
+      setMeuNome(nomeDetectado);
       setAlunoParticipanteId(alunoIdEncontrado);
-
-      if (papelDetectado === "aluno" && aulaTipada.hora_saida_prof) {
-        setAulaEncerradaModal({
-          pdfUrl: aulaTipada.lousa_pdf_url,
-        });
-      }
 
       if (
         aulaTipada.lousa_estado &&
         aulaTipada.lousa_estado.paginas?.length > 0
       ) {
         setLousa(aulaTipada.lousa_estado);
+      } else {
+        setLousa(estadoInicial(!aulaTipada.acesso_livre));
+      }
+
+      if (papelDetectado !== "professor" && aulaTipada.hora_saida_prof) {
+        setAulaEncerradaModal({
+          pdfUrl: aulaTipada.lousa_pdf_url,
+        });
       }
 
       const agoraIso = new Date().toISOString();
@@ -521,7 +596,7 @@ export default function SalaAulaOnlinePage() {
           upd.status = "confirmada";
         }
         await supabase.from("aulas").update(upd).eq("id", aulaId);
-      } else {
+      } else if (papelDetectado === "aluno") {
         const upd: Record<string, unknown> = { ultimo_ping_aluno: agoraIso };
         if (!aulaTipada.hora_entrada_aluno) {
           upd.hora_entrada_aluno = agoraIso;
@@ -543,9 +618,12 @@ export default function SalaAulaOnlinePage() {
     iniciarSala();
   }, [aulaId]);
 
-  // Configura conexão WebRTC (câmera e áudio P2P)
-  const criarPeerConnection = useCallback(() => {
-    if (peerRef.current) return peerRef.current;
+  // 2. WebRTC Mesh (suporta vários alunos com câmera ligada ao mesmo tempo)
+  const obterOuCriarPeer = useCallback((remotePeerId: string) => {
+    const existente = peersMapRef.current.get(remotePeerId) as
+      | RTCPeerConnection
+      | undefined;
+    if (existente) return existente;
 
     const pc = new RTCPeerConnection(ICE_SERVERS);
 
@@ -554,16 +632,31 @@ export default function SalaAulaOnlinePage() {
         channelRef.current.send({
           type: "broadcast",
           event: "webrtc_ice",
-          payload: { candidate: event.candidate },
+          payload: {
+            from: myPeerIdRef.current,
+            to: remotePeerId,
+            candidate: event.candidate,
+          },
         });
       }
     };
 
     pc.ontrack = (event) => {
-      if (remoteVideoRef.current && event.streams[0]) {
-        remoteVideoRef.current.srcObject = event.streams[0];
-        setTemVideoRemoto(true);
-      }
+      const stream = event.streams[0];
+      if (!stream) return;
+      const info = participantesMapRef.current.get(remotePeerId);
+      setVideosRemotos((prev) => {
+        const outros = prev.filter((v) => v.peerId !== remotePeerId);
+        return [
+          ...outros,
+          {
+            peerId: remotePeerId,
+            nome: info?.nome || "Participante",
+            papel: info?.papel || "aluno",
+            stream,
+          },
+        ];
+      });
     };
 
     pc.onconnectionstatechange = () => {
@@ -572,7 +665,10 @@ export default function SalaAulaOnlinePage() {
         pc.connectionState === "failed" ||
         pc.connectionState === "closed"
       ) {
-        setTemVideoRemoto(false);
+        setVideosRemotos((prev) =>
+          prev.filter((v) => v.peerId !== remotePeerId),
+        );
+        peersMapRef.current.delete(remotePeerId);
       }
     };
 
@@ -582,48 +678,79 @@ export default function SalaAulaOnlinePage() {
       });
     }
 
-    peerRef.current = pc;
+    peersMapRef.current.set(remotePeerId, pc);
     return pc;
   }, []);
 
-  const iniciarChamadaWebRTC = useCallback(async () => {
-    const pc = criarPeerConnection();
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    channelRef.current?.send({
-      type: "broadcast",
-      event: "webrtc_offer",
-      payload: { offer },
-    });
-  }, [criarPeerConnection]);
+  const enviarOfertaParaPeer = useCallback(
+    async (remotePeerId: string) => {
+      try {
+        const pc = obterOuCriarPeer(remotePeerId);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        channelRef.current?.send({
+          type: "broadcast",
+          event: "webrtc_offer",
+          payload: {
+            from: myPeerIdRef.current,
+            to: remotePeerId,
+            offer,
+          },
+        });
+      } catch {
+        // Ignora falha transitória de negociação
+      }
+    },
+    [obterOuCriarPeer],
+  );
 
-  // Canal Realtime para Lousa + Sinalização de Vídeo
+  // 3. Canal Realtime (Lousa + Presença + Sinalização Multi-Vídeo)
   useEffect(() => {
-    if (!aulaId || !papelNaSala) return;
+    if (!aulaId || !papelNaSala || !meuNome) return;
 
+    const myId = myPeerIdRef.current;
     const channel = supabase.channel(`lousa-aula-${aulaId}`, {
       config: {
         broadcast: { self: false },
-        presence: { key: `${papelNaSala}-${Date.now()}` },
+        presence: { key: myId },
       },
     });
 
     channel
       .on("presence", { event: "sync" }, () => {
         const state = channel.presenceState();
-        const presentes = Object.values(state).flat() as any[];
-        const outroPapel = papelNaSala === "professor" ? "aluno" : "professor";
-        const estaOnline = presentes.some((p) => p.papel === outroPapel);
-        setOutroPresente((anterior) => {
-          if (!anterior && estaOnline) {
-            const nomeOutro =
-              outroPapel === "aluno"
-                ? aula?.alunos?.nome || "Aluno(a)"
-                : `Prof. ${aula?.professores?.nome || ""}`;
-            setAvisoEntrada(`${nomeOutro} entrou na sala!`);
+        const todos = Object.values(state).flat() as any[];
+
+        const mapa = new Map<string, ParticipanteOnline>();
+        todos.forEach((p) => {
+          if (p.peerId) {
+            mapa.set(p.peerId, {
+              peerId: p.peerId,
+              nome: p.nome || "Participante",
+              papel: p.papel || "aluno",
+            });
+          }
+        });
+        participantesMapRef.current = mapa;
+
+        const outros = Array.from(mapa.values()).filter(
+          (p) => p.peerId !== myId,
+        );
+
+        setParticipantesOnline((anteriores) => {
+          // Detecta se entrou alguém novo
+          const idsAntigos = new Set(anteriores.map((a) => a.peerId));
+          const recemChegado = outros.find((o) => !idsAntigos.has(o.peerId));
+          if (recemChegado) {
+            setAvisoEntrada(`${recemChegado.nome} entrou na sala!`);
             setTimeout(() => setAvisoEntrada(null), 5000);
           }
-          return estaOnline;
+          // Remove vídeos de quem saiu
+          const idsAtuais = new Set(outros.map((o) => o.peerId));
+          setVideosRemotos((vids) =>
+            vids.filter((v) => idsAtuais.has(v.peerId)),
+          );
+          return outros;
         });
       })
       .on("broadcast", { event: "aula_encerrada" }, ({ payload }) => {
@@ -640,50 +767,72 @@ export default function SalaAulaOnlinePage() {
           setLousa(payload as EstadoLousa);
         }
       })
-      .on("broadcast", { event: "webrtc_ready" }, async () => {
+      .on("broadcast", { event: "webrtc_ready" }, async ({ payload }) => {
+        if (!payload?.from || payload.from === myId) return;
         if (localStreamRef.current) {
-          await iniciarChamadaWebRTC();
+          await enviarOfertaParaPeer(payload.from);
         }
       })
       .on("broadcast", { event: "webrtc_offer" }, async ({ payload }) => {
-        if (!payload?.offer) return;
-        const pc = criarPeerConnection();
-        await pc.setRemoteDescription(new RTCSessionDescription(payload.offer));
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        channel.send({
-          type: "broadcast",
-          event: "webrtc_answer",
-          payload: { answer },
-        });
+        if (!payload?.offer || payload.to !== myId || !payload.from) return;
+        try {
+          const pc = obterOuCriarPeer(payload.from);
+          await pc.setRemoteDescription(
+            new RTCSessionDescription(payload.offer),
+          );
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          channel.send({
+            type: "broadcast",
+            event: "webrtc_answer",
+            payload: {
+              from: myId,
+              to: payload.from,
+              answer,
+            },
+          });
+        } catch {
+          // Ignora
+        }
       })
       .on("broadcast", { event: "webrtc_answer" }, async ({ payload }) => {
-        if (!payload?.answer || !peerRef.current) return;
-        await peerRef.current.setRemoteDescription(
-          new RTCSessionDescription(payload.answer),
-        );
-      })
-      .on("broadcast", { event: "webrtc_ice" }, async ({ payload }) => {
-        if (!payload?.candidate || !peerRef.current) return;
+        if (!payload?.answer || payload.to !== myId || !payload.from) return;
+        const pc = peersMapRef.current.get(payload.from) as
+          | RTCPeerConnection
+          | undefined;
+        if (!pc) return;
         try {
-          await peerRef.current.addIceCandidate(
-            new RTCIceCandidate(payload.candidate),
+          await pc.setRemoteDescription(
+            new RTCSessionDescription(payload.answer),
           );
         } catch {
-          // Ignora candidatos fora de ordem
+          // Ignora
+        }
+      })
+      .on("broadcast", { event: "webrtc_ice" }, async ({ payload }) => {
+        if (!payload?.candidate || payload.to !== myId || !payload.from) return;
+        const pc = peersMapRef.current.get(payload.from) as
+          | RTCPeerConnection
+          | undefined;
+        if (!pc) return;
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        } catch {
+          // Ignora
         }
       })
       .subscribe(async (status) => {
         if (status === "SUBSCRIBED") {
           setStatusSync("Conectado em tempo real");
           await channel.track({
+            peerId: myId,
+            nome: meuNome,
             papel: papelNaSala,
-            entrou_em: new Date().toISOString(),
           });
           channel.send({
             type: "broadcast",
             event: "webrtc_ready",
-            payload: {},
+            payload: { from: myId },
           });
         }
       });
@@ -697,7 +846,7 @@ export default function SalaAulaOnlinePage() {
           .from("aulas")
           .update({ ultimo_ping_prof: agoraIso })
           .eq("id", aulaId);
-      } else {
+      } else if (papelNaSala === "aluno") {
         await supabase
           .from("aulas")
           .update({ ultimo_ping_aluno: agoraIso })
@@ -708,66 +857,76 @@ export default function SalaAulaOnlinePage() {
     return () => {
       clearInterval(pingInterval);
       localStreamRef.current?.getTracks().forEach((t) => t.stop());
-      peerRef.current?.close();
+      peersMapRef.current.forEach((pc: RTCPeerConnection) => pc.close());
+      peersMapRef.current.clear();
       supabase.removeChannel(channel);
     };
-  }, [aulaId, papelNaSala, criarPeerConnection, iniciarChamadaWebRTC]);
+  }, [aulaId, papelNaSala, meuNome, obterOuCriarPeer, enviarOfertaParaPeer, aula?.lousa_pdf_url]);
 
   async function alternarCameraOuMic(alvo: "camera" | "mic") {
     setErroMidia("");
-    try {
-      if (!localStreamRef.current) {
-        const stream = await navigator.mediaDevices.getUserMedia({
+
+    // Passo A: captura câmera/microfone (só aqui mostra erro de permissão se falhar)
+    if (!localStreamRef.current) {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
           video: true,
           audio: true,
         });
-        localStreamRef.current = stream;
-
-        // Deixa ativo apenas o que o usuário clicou agora
-        stream.getVideoTracks().forEach((t) => {
-          t.enabled = alvo === "camera";
-        });
-        stream.getAudioTracks().forEach((t) => {
-          t.enabled = alvo === "mic";
-        });
-
-        setCameraLigada(alvo === "camera");
-        setMicLigado(alvo === "mic");
-
-        if (localVideoRef.current) {
-          localVideoRef.current.srcObject = stream;
-        }
-
-        const pc = criarPeerConnection();
-        stream.getTracks().forEach((track) => {
-          pc.addTrack(track, stream);
-        });
-        await iniciarChamadaWebRTC();
+      } catch {
+        setErroMidia(
+          "Não foi possível acessar câmera ou microfone. Verifique as permissões do navegador.",
+        );
         return;
       }
 
-      const stream = localStreamRef.current;
-      if (alvo === "camera") {
-        const novoEstado = !cameraLigada;
-        stream.getVideoTracks().forEach((t) => {
-          t.enabled = novoEstado;
-        });
-        setCameraLigada(novoEstado);
-      } else {
-        const novoEstado = !micLigado;
-        stream.getAudioTracks().forEach((t) => {
-          t.enabled = novoEstado;
-        });
-        setMicLigado(novoEstado);
+      localStreamRef.current = stream;
+      stream.getVideoTracks().forEach((t) => {
+        t.enabled = alvo === "camera";
+      });
+      stream.getAudioTracks().forEach((t) => {
+        t.enabled = alvo === "mic";
+      });
+
+      setCameraLigada(alvo === "camera");
+      setMicLigado(alvo === "mic");
+
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = stream;
       }
-    } catch {
-      setErroMidia(
-        "Não foi possível acessar câmera/microfone. Verifique as permissões do navegador.",
+
+      // Passo B: envia stream para todos os participantes já conectados na sala
+      const todosPeers = Array.from(participantesMapRef.current.keys()).filter(
+        (id) => id !== myPeerIdRef.current,
       );
+      for (const remoteId of todosPeers) {
+        const pc = obterOuCriarPeer(remoteId);
+        stream.getTracks().forEach((track) => {
+          pc.addTrack(track, stream);
+        });
+        await enviarOfertaParaPeer(remoteId);
+      }
+      return;
+    }
+
+    const stream = localStreamRef.current;
+    if (alvo === "camera") {
+      const novoEstado = !cameraLigada;
+      stream.getVideoTracks().forEach((t) => {
+        t.enabled = novoEstado;
+      });
+      setCameraLigada(novoEstado);
+    } else {
+      const novoEstado = !micLigado;
+      stream.getAudioTracks().forEach((t) => {
+        t.enabled = novoEstado;
+      });
+      setMicLigado(novoEstado);
     }
   }
 
-  // Insere imagem (via upload ou Ctrl+V) redimensionada para caber bem na lousa
+  // Insere imagem (via upload ou Ctrl+V)
   const adicionarImagemNaLousa = useCallback(
     (file: File) => {
       const reader = new FileReader();
@@ -775,7 +934,6 @@ export default function SalaAulaOnlinePage() {
         const rawDataUrl = reader.result as string;
         const imgTemp = new Image();
         imgTemp.onload = () => {
-          // Compacta em JPEG para trafegar rápido no Realtime e no banco
           const maxDim = 900;
           let w = imgTemp.naturalWidth;
           let h = imgTemp.naturalHeight;
@@ -794,7 +952,6 @@ export default function SalaAulaOnlinePage() {
           tCtx.drawImage(imgTemp, 0, 0, w, h);
           const compactDataUrl = tempCanvas.toDataURL("image/jpeg", 0.82);
 
-          // Tamanho inicial proporcional na lousa (máx 650px de largura)
           const escalaInicial = Math.min(1, 650 / w);
           const largFinal = Math.round(w * escalaInicial);
           const altFinal = Math.round(h * escalaInicial);
@@ -825,7 +982,6 @@ export default function SalaAulaOnlinePage() {
     [emitirEstadoRealtime],
   );
 
-  // Suporte a colar print (Ctrl+V) direto na lousa
   useEffect(() => {
     function handlePaste(e: ClipboardEvent) {
       const items = e.clipboardData?.items;
@@ -891,19 +1047,16 @@ export default function SalaAulaOnlinePage() {
   }
 
   const podeDesenhar =
-    papelNaSala === "professor" ||
-    (papelNaSala === "aluno" && lousa.alunoPodeEscrever);
+    papelNaSala === "professor" || lousa.alunoPodeEscrever;
 
   function handlePointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
     if (!podeDesenhar) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = obterPontoCanvas(e);
 
-    // Modo mover/selecionar imagem
     if (ferramenta === "mover_imagem") {
       const pagAtual = lousaRef.current.paginas[lousaRef.current.paginaAtual];
       const imgs = pagAtual?.imagens || [];
-      // Busca de cima para baixo
       const clicada = [...imgs]
         .reverse()
         .find(
@@ -1113,7 +1266,6 @@ export default function SalaAulaOnlinePage() {
 
       const imagens: string[] = [];
       for (const pag of lousaRef.current.paginas) {
-        // Garante que todas as imagens da página estejam carregadas antes de desenhar
         for (const img of pag.imagens || []) {
           if (!cacheImagensRef.current.has(img.id)) {
             await new Promise<void>((resolve) => {
@@ -1221,7 +1373,7 @@ export default function SalaAulaOnlinePage() {
       }
 
       router.push("/sala-do-professor");
-    } else {
+    } else if (papelNaSala === "aluno") {
       await supabase
         .from("aulas")
         .update({
@@ -1239,6 +1391,8 @@ export default function SalaAulaOnlinePage() {
       }
 
       router.push("/sala-do-aluno");
+    } else {
+      router.push("/");
     }
   }
 
@@ -1246,6 +1400,56 @@ export default function SalaAulaOnlinePage() {
     return (
       <div className="min-h-screen bg-[#08364E] flex items-center justify-center">
         <p className="text-white/70 text-sm">Preparando sala virtual...</p>
+      </div>
+    );
+  }
+
+  // Tela de entrada por link aberto (aula promocional / experimental)
+  if (pedirNomeConvidado && aula) {
+    return (
+      <div className="min-h-screen bg-[#08364E] flex items-center justify-center px-4">
+        <div className="bg-white rounded-2xl p-6 max-w-sm w-full shadow-xl">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-[#1566A0] bg-blue-50 px-2.5 py-1 rounded">
+            {aula.codigo} · Aula Aberta
+          </span>
+          <h1 className="text-xl font-semibold text-gray-800 mt-3 mb-1">
+            {aula.disciplina || "Aula On-line ESFERA"}
+          </h1>
+          <p className="text-xs text-gray-500 mb-4">
+            Prof. {aula.professores?.nome || "ESFERA"}
+          </p>
+
+          <label className="text-xs font-medium text-gray-700 block mb-1">
+            Como você gostaria de ser chamado(a)?
+          </label>
+          <input
+            type="text"
+            value={nomeConvidadoInput}
+            onChange={(e) => setNomeConvidadoInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && nomeConvidadoInput.trim()) {
+                setMeuNome(nomeConvidadoInput.trim());
+                setPapelNaSala("convidado");
+                setPedirNomeConvidado(false);
+              }
+            }}
+            placeholder="Digite seu nome..."
+            className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm mb-3 focus:outline-none focus:border-[#08364E]"
+          />
+
+          <button
+            type="button"
+            disabled={!nomeConvidadoInput.trim()}
+            onClick={() => {
+              setMeuNome(nomeConvidadoInput.trim());
+              setPapelNaSala("convidado");
+              setPedirNomeConvidado(false);
+            }}
+            className="w-full bg-[#08364E] hover:bg-[#0a4a6a] text-white font-semibold py-2.5 rounded-xl text-sm transition-colors disabled:opacity-40"
+          >
+            Entrar na Sala Virtual →
+          </button>
+        </div>
       </div>
     );
   }
@@ -1278,6 +1482,9 @@ export default function SalaAulaOnlinePage() {
   }
 
   const paginaObj = lousa.paginas[lousa.paginaAtual] || lousa.paginas[0];
+  const nomesPresentesTexto = participantesOnline
+    .map((p) => p.nome)
+    .join(", ");
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col select-none">
@@ -1290,35 +1497,50 @@ export default function SalaAulaOnlinePage() {
           <div>
             <p className="text-sm font-semibold leading-tight">
               {aula.disciplina || "Aula On-line"}
+              {aula.acesso_livre && (
+                <span className="ml-2 text-[10px] bg-sky-500/30 text-sky-200 px-2 py-0.5 rounded-full">
+                  Link aberto
+                </span>
+              )}
             </p>
             <p className="text-[11px] text-white/70">
-              Prof. {aula.professores?.nome || "—"} · Aluno(a){" "}
-              {aula.alunos?.nome || "—"}
+              Prof. {aula.professores?.nome || "—"}
+              {aula.alunos?.nome ? ` · ${aula.alunos.nome}` : ""}
+              {aula.quantidade_alunos > 1
+                ? ` (Grupo: ${aula.quantidade_alunos} alunos)`
+                : ""}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Indicador explícito de presença do outro participante */}
+          {/* Presença em tempo real (individual ou grupo) */}
           <span
+            title={
+              participantesOnline.length > 0
+                ? `Na sala: ${nomesPresentesTexto}`
+                : "Aguardando participantes"
+            }
             className={`text-xs font-medium px-2.5 py-1 rounded-full flex items-center gap-1.5 ${
-              outroPresente
+              participantesOnline.length > 0
                 ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
                 : "bg-amber-500/20 text-amber-200 border border-amber-400/40"
             }`}
           >
             <span
               className={`h-2 w-2 rounded-full ${
-                outroPresente ? "bg-emerald-400 animate-pulse" : "bg-amber-400"
+                participantesOnline.length > 0
+                  ? "bg-emerald-400 animate-pulse"
+                  : "bg-amber-400"
               }`}
             />
-            {outroPresente
+            {participantesOnline.length === 0
               ? papelNaSala === "professor"
-                ? `${aula.alunos?.nome || "Aluno(a)"} na sala`
-                : `Prof. ${aula.professores?.nome || ""} na sala`
-              : papelNaSala === "professor"
                 ? "Aguardando aluno(a)..."
-                : "Aguardando professor(a)..."}
+                : "Aguardando professor(a)..."
+              : participantesOnline.length === 1
+                ? `${participantesOnline[0].nome} na sala`
+                : `${participantesOnline.length} na sala: ${nomesPresentesTexto}`}
           </span>
 
           <span className="text-[11px] text-white/50 hidden xl:inline">
@@ -1386,7 +1608,7 @@ export default function SalaAulaOnlinePage() {
         </div>
       )}
 
-      {/* Modal exibido ao aluno quando o professor encerra a aula */}
+      {/* Modal exibido ao aluno/convidado quando o professor encerra a aula */}
       {aulaEncerradaModal && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full shadow-2xl text-center">
@@ -1416,10 +1638,16 @@ export default function SalaAulaOnlinePage() {
               )}
               <button
                 type="button"
-                onClick={() => router.push("/sala-do-aluno")}
+                onClick={() =>
+                  router.push(
+                    papelNaSala === "aluno" ? "/sala-do-aluno" : "/",
+                  )
+                }
                 className="w-full bg-[#08364E] hover:bg-[#0a4a6a] text-white text-sm font-semibold py-2.5 rounded-xl transition-colors"
               >
-                Voltar para a Sala do(a) Aluno(a)
+                {papelNaSala === "aluno"
+                  ? "Voltar para a Sala do(a) Aluno(a)"
+                  : "Concluir"}
               </button>
             </div>
           </div>
@@ -1477,7 +1705,6 @@ export default function SalaAulaOnlinePage() {
 
           <span className="h-5 w-px bg-slate-200 mx-1" />
 
-          {/* Inserir Imagem ou Colar Print */}
           <input
             ref={fileInputRef}
             type="file"
@@ -1545,7 +1772,6 @@ export default function SalaAulaOnlinePage() {
 
           <span className="h-5 w-px bg-slate-200 mx-1" />
 
-          {/* Cores */}
           {CORES.map((c) => (
             <button
               key={c.hex}
@@ -1570,7 +1796,6 @@ export default function SalaAulaOnlinePage() {
 
           <span className="h-5 w-px bg-slate-200 mx-1" />
 
-          {/* Espessuras */}
           {ESPESSURAS.map((esp) => (
             <button
               key={esp.valor}
@@ -1609,7 +1834,6 @@ export default function SalaAulaOnlinePage() {
           </button>
         </div>
 
-        {/* Páginas, papel e controle de escrita do aluno */}
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={paginaObj?.fundo || "quadriculado"}
@@ -1661,16 +1885,15 @@ export default function SalaAulaOnlinePage() {
               }`}
             >
               {lousa.alunoPodeEscrever
-                ? "✓ Aluno pode escrever"
+                ? "✓ Alunos podem escrever"
                 : "🔒 Só professor escreve"}
             </button>
           )}
         </div>
       </div>
 
-      {/* Área Principal: Lousa + Painel Lateral de Vídeo */}
+      {/* Área Principal: Lousa + Painel Lateral Multi-Vídeo */}
       <div className="flex-1 p-3 sm:p-4 flex flex-col lg:flex-row gap-4 overflow-auto">
-        {/* Lousa */}
         <div className="flex-1 flex items-start justify-center">
           <div className="w-full max-w-6xl bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden">
             <canvas
@@ -1693,37 +1916,35 @@ export default function SalaAulaOnlinePage() {
           </div>
         </div>
 
-        {/* Painel Lateral de Vídeo (Professor & Aluno) */}
-        <aside className="w-full lg:w-64 flex-shrink-0 flex flex-row lg:flex-col gap-3">
-          {/* Vídeo Remoto (outro participante) */}
-          <div className="flex-1 lg:flex-none bg-slate-900 rounded-2xl overflow-hidden relative aspect-video shadow border border-slate-800 flex items-center justify-center">
-            <video
-              ref={remoteVideoRef}
-              autoPlay
-              playsInline
-              className={`w-full h-full object-cover ${
-                temVideoRemoto ? "block" : "hidden"
-              }`}
-            />
-            {!temVideoRemoto && (
+        {/* Painel Lateral de Vídeo (suporta 1 ou vários alunos em grupo) */}
+        <aside className="w-full lg:w-64 flex-shrink-0 flex flex-col gap-3">
+          {/* Vídeos Remotos ativos */}
+          {videosRemotos.map((vid) => (
+            <PlayerVideoRemoto key={vid.peerId} video={vid} />
+          ))}
+
+          {/* Placeholder quando ninguém ligou a câmera ainda */}
+          {videosRemotos.length === 0 && (
+            <div className="bg-slate-900 rounded-2xl overflow-hidden relative aspect-video shadow border border-slate-800 flex items-center justify-center">
               <div className="text-center px-3">
                 <p className="text-xs text-white/70 font-medium">
-                  {papelNaSala === "professor"
-                    ? aula.alunos?.nome || "Aluno(a)"
-                    : aula.professores?.nome || "Professor(a)"}
+                  {participantesOnline.length > 0
+                    ? nomesPresentesTexto
+                    : papelNaSala === "professor"
+                      ? "Alunos"
+                      : aula.professores?.nome || "Professor(a)"}
                 </p>
                 <p className="text-[11px] text-white/40 mt-0.5">
-                  Câmera desligada
+                  {participantesOnline.length > 0
+                    ? "Câmera desligada"
+                    : "Aguardando entrar na sala"}
                 </p>
               </div>
-            )}
-            <span className="absolute bottom-2 left-2 bg-black/60 text-white text-[10px] px-2 py-0.5 rounded">
-              {papelNaSala === "professor" ? "Aluno(a)" : "Professor(a)"}
-            </span>
-          </div>
+            </div>
+          )}
 
           {/* Vídeo Local (você) */}
-          <div className="flex-1 lg:flex-none bg-slate-900 rounded-2xl overflow-hidden relative aspect-video shadow border border-slate-800 flex items-center justify-center">
+          <div className="bg-slate-900 rounded-2xl overflow-hidden relative aspect-video shadow border border-slate-800 flex items-center justify-center">
             <video
               ref={localVideoRef}
               autoPlay
@@ -1735,22 +1956,41 @@ export default function SalaAulaOnlinePage() {
             />
             {!cameraLigada && (
               <div className="text-center px-3">
-                <p className="text-xs text-white/70 font-medium">Você</p>
+                <p className="text-xs text-white/70 font-medium">
+                  Você ({meuNome})
+                </p>
                 <p className="text-[11px] text-white/40 mt-0.5">
                   Clique em &ldquo;Ligar Câmera&rdquo; acima
                 </p>
               </div>
             )}
-            <span className="absolute bottom-2 left-2 bg-black/60 text-white text-[10px] px-2 py-0.5 rounded">
-              Você ({papelNaSala === "professor" ? "Prof." : "Aluno"})
+            <span className="absolute bottom-2 left-2 bg-black/65 text-white text-[10px] px-2 py-0.5 rounded">
+              Você ({meuNome})
             </span>
           </div>
 
-          <div className="hidden lg:block bg-white rounded-2xl p-3 border border-slate-200 text-[11px] text-slate-500 leading-relaxed">
-            <p className="font-semibold text-slate-700 mb-1">Dicas rápidas:</p>
-            <p>• Dê <strong>Print Screen</strong> em um exercício e aperte <strong>Ctrl+V</strong> para colar na lousa.</p>
-            <p className="mt-1">• Use <strong>Mover Imagem</strong> para reposicionar ou redimensionar (+ / −) a figura.</p>
-          </div>
+          {/* Lista compacta de presentes (útil em grupos) */}
+          {participantesOnline.length > 0 && (
+            <div className="bg-white rounded-2xl p-3 border border-slate-200 text-xs">
+              <p className="font-semibold text-slate-700 mb-1.5">
+                Presentes na sala ({participantesOnline.length + 1})
+              </p>
+              <ul className="space-y-1 text-slate-600">
+                <li className="flex items-center gap-1.5">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  <span>
+                    {meuNome} <strong>(você)</strong>
+                  </span>
+                </li>
+                {participantesOnline.map((p) => (
+                  <li key={p.peerId} className="flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    <span>{p.nome}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </aside>
       </div>
     </div>
