@@ -26,6 +26,8 @@ type AulaProfessor = {
   hora_saida_prof: string | null;
   duracao_sugerida_min: number | null;
   lousa_pdf_url: string | null;
+  eh_promocional?: boolean;
+  titulo_promocional?: string | null;
   alunos?: { nome: string; telefone: string | null };
 };
 
@@ -169,7 +171,48 @@ export default function SalaDoProfessorPage() {
       .gte("data_hora", limitePassado.toISOString())
       .order("data_hora", { ascending: true });
 
-    const lista = (data as unknown as AulaProfessor[]) || [];
+    const { data: promosData } = await supabase
+      .from("aulas_promocionais")
+      .select(
+        "id, codigo, data_hora, titulo, disciplina, nivel, local, status, quantidade_participantes, local_rua, local_numero, local_complemento, local_bairro, local_cidade, local_estado, hora_entrada_prof, hora_saida_prof, duracao_sugerida_min, lousa_pdf_url",
+      )
+      .eq("professor_id", profId)
+      .eq("arquivado", false)
+      .in("status", ["solicitada", "agendada", "confirmada", "realizada", "paga"])
+      .gte("data_hora", limitePassado.toISOString())
+      .order("data_hora", { ascending: true });
+
+    const promosMapeadas: AulaProfessor[] = ((promosData as any[]) || []).map((p) => ({
+      id: p.id,
+      codigo: p.codigo,
+      data_hora: p.data_hora,
+      disciplina: p.disciplina,
+      nivel: p.nivel,
+      local: p.local,
+      status: p.status,
+      quantidade_alunos: p.quantidade_participantes || 1,
+      local_rua: p.local_rua,
+      local_numero: p.local_numero,
+      local_complemento: p.local_complemento,
+      local_bairro: p.local_bairro,
+      local_cidade: p.local_cidade,
+      local_estado: p.local_estado,
+      pin_inicio: null,
+      pin_fim: null,
+      hora_entrada_prof: p.hora_entrada_prof,
+      hora_saida_prof: p.hora_saida_prof,
+      duracao_sugerida_min: p.duracao_sugerida_min,
+      lousa_pdf_url: p.lousa_pdf_url,
+      eh_promocional: true,
+      titulo_promocional: p.titulo,
+    }));
+
+    const lista = [
+      ...((data as unknown as AulaProfessor[]) || []),
+      ...promosMapeadas,
+    ].sort(
+      (a, b) => new Date(a.data_hora).getTime() - new Date(b.data_hora).getTime(),
+    );
     setAulas(lista);
 
     // Carrega colegas de aulas em grupo
@@ -278,8 +321,16 @@ export default function SalaDoProfessorPage() {
       payload.duracao_sugerida_min = diffMin;
     }
 
+    const tabelaAlvo = aula.eh_promocional ? "aulas_promocionais" : "aulas";
+    if (aula.eh_promocional) {
+      delete payload.hora_entrada_aluno;
+      delete payload.hora_saida_aluno;
+      delete payload.inicio_sem_pin;
+      delete payload.fim_sem_pin;
+    }
+
     const { error } = await supabase
-      .from("aulas")
+      .from(tabelaAlvo)
       .update(payload)
       .eq("id", aula.id);
 
@@ -500,15 +551,24 @@ export default function SalaDoProfessorPage() {
                           {aula.disciplina || "Aula particular"}
                         </p>
 
-                        <p className="text-sm text-gray-600 mt-0.5">
-                          Aluno(a): <strong>{aula.alunos?.nome || "—"}</strong>
-                          {aula.quantidade_alunos > 1 && colegas.length > 0 && (
-                            <span className="text-gray-500">
-                              {" "}
-                              + {colegas.join(", ")}
+                        {aula.eh_promocional ? (
+                          <p className="text-sm text-amber-800 font-medium mt-0.5">
+                            🎯 {aula.titulo_promocional || "Aula promocional"} ·{" "}
+                            <span className="text-xs font-normal text-gray-500">
+                              {aula.quantidade_alunos} participante(s) estimado(s)
                             </span>
-                          )}
-                        </p>
+                          </p>
+                        ) : (
+                          <p className="text-sm text-gray-600 mt-0.5">
+                            Aluno(a): <strong>{aula.alunos?.nome || "—"}</strong>
+                            {aula.quantidade_alunos > 1 && colegas.length > 0 && (
+                              <span className="text-gray-500">
+                                {" "}
+                                + {colegas.join(", ")}
+                              </span>
+                            )}
+                          </p>
+                        )}
 
                         <p className="text-xs text-gray-500 mt-1">
                           📍 {formatarLocalTexto(aula)}
@@ -527,12 +587,27 @@ export default function SalaDoProfessorPage() {
 
                         <div className="mt-4 pt-3 border-t border-gray-100 flex flex-wrap gap-2">
                           {aula.local === "online" ? (
-                            <a
-                              href={`/sala-aula/${aula.id}`}
-                              className="inline-flex items-center justify-center bg-[#08364E] hover:bg-[#0a4a6a] text-white text-xs font-semibold px-4 py-2.5 rounded-lg transition-colors"
-                            >
-                              Entrar na Sala Online (Lousa Digital) →
-                            </a>
+                            <>
+                              <a
+                                href={`/sala-aula/${aula.id}`}
+                                className="inline-flex items-center justify-center bg-[#08364E] hover:bg-[#0a4a6a] text-white text-xs font-semibold px-4 py-2.5 rounded-lg transition-colors"
+                              >
+                                Entrar na Sala Online (Lousa Digital) →
+                              </a>
+                              {aula.eh_promocional && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const link = `${window.location.origin}/sala-aula/${aula.id}`;
+                                    await navigator.clipboard.writeText(link);
+                                    alert(`Link aberto copiado!\n${link}`);
+                                  }}
+                                  className="inline-flex items-center justify-center border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-medium px-3.5 py-2.5 rounded-lg transition-colors"
+                                >
+                                  🔗 Copiar link aberto
+                                </button>
+                              )}
+                            </>
                           ) : !aula.hora_entrada_prof ? (
                             <button
                               type="button"

@@ -54,6 +54,8 @@ type DadosAula = {
   status: string;
   quantidade_alunos: number;
   acesso_livre?: boolean;
+  eh_promocional?: boolean;
+  titulo_promocional?: string | null;
   hora_entrada_prof: string | null;
   hora_entrada_aluno: string | null;
   hora_saida_prof: string | null;
@@ -423,6 +425,8 @@ export default function SalaAulaOnlinePage() {
     renderizarCanvas();
   }, [lousa, renderizarCanvas]);
 
+  const tabelaAula = aula?.eh_promocional ? "aulas_promocionais" : "aulas";
+
   const agendarPersistencia = useCallback(
     (novoEstado: EstadoLousa) => {
       if (!aulaId) return;
@@ -430,13 +434,13 @@ export default function SalaAulaOnlinePage() {
       setStatusSync("Salvando...");
       saveTimeoutRef.current = setTimeout(async () => {
         await supabase
-          .from("aulas")
+          .from(tabelaAula)
           .update({ lousa_estado: novoEstado })
           .eq("id", aulaId);
         setStatusSync("Salvo");
       }, 1500);
     },
-    [aulaId],
+    [aulaId, tabelaAula],
   );
 
   const emitirEstadoRealtime = useCallback(
@@ -458,21 +462,58 @@ export default function SalaAulaOnlinePage() {
     if (!aulaId) return;
 
     async function iniciarSala() {
-      const { data: aulaData, error } = await supabase
+      let aulaTipada: DadosAula | null = null;
+
+      const { data: aulaData } = await supabase
         .from("aulas")
         .select(
           "id, codigo, professor_id, aluno_id, disciplina, data_hora, status, quantidade_alunos, acesso_livre, hora_entrada_prof, hora_entrada_aluno, hora_saida_prof, hora_saida_aluno, lousa_estado, lousa_pdf_url, professores(nome), alunos!aulas_aluno_id_fkey(nome)",
         )
         .eq("id", aulaId)
-        .single();
+        .maybeSingle();
 
-      if (error || !aulaData) {
+      if (aulaData) {
+        aulaTipada = aulaData as unknown as DadosAula;
+      } else {
+        const { data: promoData } = await supabase
+          .from("aulas_promocionais")
+          .select(
+            "id, codigo, professor_id, titulo, disciplina, data_hora, status, quantidade_participantes, hora_entrada_prof, hora_saida_prof, lousa_estado, lousa_pdf_url, professores(nome)",
+          )
+          .eq("id", aulaId)
+          .maybeSingle();
+
+        if (promoData) {
+          const p = promoData as any;
+          aulaTipada = {
+            id: p.id,
+            codigo: p.codigo,
+            professor_id: p.professor_id,
+            aluno_id: null,
+            disciplina: p.disciplina,
+            data_hora: p.data_hora,
+            status: p.status,
+            quantidade_alunos: p.quantidade_participantes || 1,
+            acesso_livre: true,
+            eh_promocional: true,
+            titulo_promocional: p.titulo,
+            hora_entrada_prof: p.hora_entrada_prof,
+            hora_entrada_aluno: null,
+            hora_saida_prof: p.hora_saida_prof,
+            hora_saida_aluno: null,
+            lousa_estado: p.lousa_estado,
+            lousa_pdf_url: p.lousa_pdf_url,
+            professores: p.professores,
+            alunos: { nome: p.titulo || "Aula Promocional" },
+          };
+        }
+      }
+
+      if (!aulaTipada) {
         setErroAcesso("Aula não encontrada ou acesso não autorizado.");
         setCarregando(false);
         return;
       }
-
-      const aulaTipada = aulaData as unknown as DadosAula;
       setAula(aulaTipada);
 
       const {
@@ -583,6 +624,9 @@ export default function SalaAulaOnlinePage() {
         });
       }
 
+      const tabelaInicial = aulaTipada.eh_promocional
+        ? "aulas_promocionais"
+        : "aulas";
       const agoraIso = new Date().toISOString();
       if (papelDetectado === "professor") {
         const upd: Record<string, unknown> = { ultimo_ping_prof: agoraIso };
@@ -595,7 +639,7 @@ export default function SalaAulaOnlinePage() {
         ) {
           upd.status = "confirmada";
         }
-        await supabase.from("aulas").update(upd).eq("id", aulaId);
+        await supabase.from(tabelaInicial).update(upd).eq("id", aulaId);
       } else if (papelDetectado === "aluno") {
         const upd: Record<string, unknown> = { ultimo_ping_aluno: agoraIso };
         if (!aulaTipada.hora_entrada_aluno) {
@@ -843,7 +887,7 @@ export default function SalaAulaOnlinePage() {
       const agoraIso = new Date().toISOString();
       if (papelNaSala === "professor") {
         await supabase
-          .from("aulas")
+          .from(tabelaAula)
           .update({ ultimo_ping_prof: agoraIso })
           .eq("id", aulaId);
       } else if (papelNaSala === "aluno") {
@@ -1315,7 +1359,7 @@ export default function SalaAulaOnlinePage() {
           .getPublicUrl(caminho);
         if (pub?.publicUrl) {
           await supabase
-            .from("aulas")
+            .from(tabelaAula)
             .update({
               lousa_pdf_url: pub.publicUrl,
               lousa_estado: lousaRef.current,
@@ -1340,7 +1384,7 @@ export default function SalaAulaOnlinePage() {
       const pdfUrlGerado = await gerarESalvarPdf(false);
 
       const { data: atual } = await supabase
-        .from("aulas")
+        .from(tabelaAula)
         .select("hora_entrada_prof, data_hora")
         .eq("id", aula.id)
         .single();
@@ -1355,7 +1399,7 @@ export default function SalaAulaOnlinePage() {
       );
 
       await supabase
-        .from("aulas")
+        .from(tabelaAula)
         .update({
           hora_saida_prof: agoraIso,
           ultimo_ping_prof: agoraIso,
