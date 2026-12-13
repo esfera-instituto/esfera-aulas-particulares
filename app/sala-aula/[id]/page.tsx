@@ -309,6 +309,12 @@ export default function SalaAulaOnlinePage() {
   const [salvandoPdf, setSalvandoPdf] = useState(false);
   const [encerrando, setEncerrando] = useState(false);
   const [statusSync, setStatusSync] = useState("Conectado");
+  const [outroPresente, setOutroPresente] = useState(false);
+  const [avisoEntrada, setAvisoEntrada] = useState<string | null>(null);
+  const [aulaEncerradaModal, setAulaEncerradaModal] = useState<{
+    duracaoMin?: number | null;
+    pdfUrl?: string | null;
+  } | null>(null);
 
   // Vídeo / Áudio (WebRTC)
   const [cameraLigada, setCameraLigada] = useState(false);
@@ -489,6 +495,12 @@ export default function SalaAulaOnlinePage() {
       setPapelNaSala(papelDetectado);
       setAlunoParticipanteId(alunoIdEncontrado);
 
+      if (papelDetectado === "aluno" && aulaTipada.hora_saida_prof) {
+        setAulaEncerradaModal({
+          pdfUrl: aulaTipada.lousa_pdf_url,
+        });
+      }
+
       if (
         aulaTipada.lousa_estado &&
         aulaTipada.lousa_estado.paginas?.length > 0
@@ -590,10 +602,39 @@ export default function SalaAulaOnlinePage() {
     if (!aulaId || !papelNaSala) return;
 
     const channel = supabase.channel(`lousa-aula-${aulaId}`, {
-      config: { broadcast: { self: false } },
+      config: {
+        broadcast: { self: false },
+        presence: { key: `${papelNaSala}-${Date.now()}` },
+      },
     });
 
     channel
+      .on("presence", { event: "sync" }, () => {
+        const state = channel.presenceState();
+        const presentes = Object.values(state).flat() as any[];
+        const outroPapel = papelNaSala === "professor" ? "aluno" : "professor";
+        const estaOnline = presentes.some((p) => p.papel === outroPapel);
+        setOutroPresente((anterior) => {
+          if (!anterior && estaOnline) {
+            const nomeOutro =
+              outroPapel === "aluno"
+                ? aula?.alunos?.nome || "Aluno(a)"
+                : `Prof. ${aula?.professores?.nome || ""}`;
+            setAvisoEntrada(`${nomeOutro} entrou na sala!`);
+            setTimeout(() => setAvisoEntrada(null), 5000);
+          }
+          return estaOnline;
+        });
+      })
+      .on("broadcast", { event: "aula_encerrada" }, ({ payload }) => {
+        localStreamRef.current?.getTracks().forEach((t) => t.stop());
+        setCameraLigada(false);
+        setMicLigado(false);
+        setAulaEncerradaModal({
+          duracaoMin: payload?.duracaoMin ?? null,
+          pdfUrl: payload?.pdfUrl ?? aula?.lousa_pdf_url ?? null,
+        });
+      })
       .on("broadcast", { event: "lousa_update" }, ({ payload }) => {
         if (payload && payload.paginas) {
           setLousa(payload as EstadoLousa);
@@ -632,9 +673,13 @@ export default function SalaAulaOnlinePage() {
           // Ignora candidatos fora de ordem
         }
       })
-      .subscribe((status) => {
+      .subscribe(async (status) => {
         if (status === "SUBSCRIBED") {
           setStatusSync("Conectado em tempo real");
+          await channel.track({
+            papel: papelNaSala,
+            entrou_em: new Date().toISOString(),
+          });
           channel.send({
             type: "broadcast",
             event: "webrtc_ready",
@@ -1140,7 +1185,7 @@ export default function SalaAulaOnlinePage() {
     const agoraIso = new Date().toISOString();
 
     if (papelNaSala === "professor") {
-      await gerarESalvarPdf(false);
+      const pdfUrlGerado = await gerarESalvarPdf(false);
 
       const { data: atual } = await supabase
         .from("aulas")
@@ -1166,6 +1211,14 @@ export default function SalaAulaOnlinePage() {
           lousa_estado: lousaRef.current,
         })
         .eq("id", aula.id);
+
+      if (channelRef.current) {
+        await channelRef.current.send({
+          type: "broadcast",
+          event: "aula_encerrada",
+          payload: { duracaoMin: diffMin, pdfUrl: pdfUrlGerado },
+        });
+      }
 
       router.push("/sala-do-professor");
     } else {
@@ -1246,8 +1299,30 @@ export default function SalaAulaOnlinePage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-emerald-300 hidden md:inline">
-            ● {statusSync}
+          {/* Indicador explícito de presença do outro participante */}
+          <span
+            className={`text-xs font-medium px-2.5 py-1 rounded-full flex items-center gap-1.5 ${
+              outroPresente
+                ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
+                : "bg-amber-500/20 text-amber-200 border border-amber-400/40"
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                outroPresente ? "bg-emerald-400 animate-pulse" : "bg-amber-400"
+              }`}
+            />
+            {outroPresente
+              ? papelNaSala === "professor"
+                ? `${aula.alunos?.nome || "Aluno(a)"} na sala`
+                : `Prof. ${aula.professores?.nome || ""} na sala`
+              : papelNaSala === "professor"
+                ? "Aguardando aluno(a)..."
+                : "Aguardando professor(a)..."}
+          </span>
+
+          <span className="text-[11px] text-white/50 hidden xl:inline">
+            {statusSync}
           </span>
 
           {/* Controles de Câmera e Microfone */}
@@ -1299,9 +1374,55 @@ export default function SalaAulaOnlinePage() {
         </div>
       </header>
 
+      {avisoEntrada && (
+        <div className="bg-emerald-600 text-white px-4 py-2 text-xs font-medium text-center shadow">
+          ✓ {avisoEntrada}
+        </div>
+      )}
+
       {erroMidia && (
         <div className="bg-red-50 border-b border-red-200 px-4 py-1.5 text-xs text-red-700 text-center">
           {erroMidia}
+        </div>
+      )}
+
+      {/* Modal exibido ao aluno quando o professor encerra a aula */}
+      {aulaEncerradaModal && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full shadow-2xl text-center">
+            <div className="h-12 w-12 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto mb-3 text-xl font-bold">
+              ✓
+            </div>
+            <h2 className="text-lg font-semibold text-gray-800 mb-1">
+              Aula encerrada
+            </h2>
+            <p className="text-sm text-gray-600 mb-4">
+              O(A) professor(a) encerrou esta sessão.
+              {aulaEncerradaModal.duracaoMin
+                ? ` Duração registrada: ${aulaEncerradaModal.duracaoMin} min.`
+                : ""}
+            </p>
+
+            <div className="flex flex-col gap-2">
+              {aulaEncerradaModal.pdfUrl && (
+                <a
+                  href={aulaEncerradaModal.pdfUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full bg-[#1566A0] hover:bg-[#1A7FBA] text-white text-sm font-medium py-2.5 rounded-xl transition-colors"
+                >
+                  📄 Baixar anotações da lousa (PDF)
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => router.push("/sala-do-aluno")}
+                className="w-full bg-[#08364E] hover:bg-[#0a4a6a] text-white text-sm font-semibold py-2.5 rounded-xl transition-colors"
+              >
+                Voltar para a Sala do(a) Aluno(a)
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
