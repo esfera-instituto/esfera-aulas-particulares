@@ -626,7 +626,7 @@ export default function SalaDoProfessorPage() {
                                 onClick={() => {
                                   if (
                                     confirm(
-                                      "Confirmar início da aula sem PIN (aluno não forneceu o código)?",
+                                      "Confirmar início da aula sem PIN (aluno(a) não forneceu o código)?",
                                     )
                                   ) {
                                     confirmarRegistroAula(true, { aula, tipo: "inicio" });
