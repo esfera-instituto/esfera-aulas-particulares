@@ -20,6 +20,8 @@ type AlunoVinculado = { id: string; nome: string };
 type ProximaAula = {
   id: string;
   data_hora: string;
+  duracao_minutos: number | null;
+  duracao_minutos_real: number | null;
   disciplina: string | null;
   local: string | null;
   status: string;
@@ -68,6 +70,13 @@ function formatarDataHora(iso: string) {
   });
 }
 
+function formatarHora(iso: string) {
+  return new Date(iso).toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 function formatarMoeda(v: number) {
   return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
@@ -108,11 +117,54 @@ const LABEL_LOCAL: Record<string, string> = {
   domicilio: "Presencial — Domicílio",
 };
 
+const LABEL_LOCAL_CURTO: Record<string, string> = {
+  online: "On-line",
+  espaco_esfera: "Espaço ESFERA",
+  domicilio: "Domicílio",
+};
+
 const LABEL_STATUS_AULA: Record<string, string> = {
-  solicitada: "Solicitada",
   agendada: "Agendada",
   confirmada: "Confirmada",
+  realizada: "Realizada",
+  paga: "Realizada",
 };
+
+const NOMES_DIAS = [
+  "Segunda",
+  "Terça",
+  "Quarta",
+  "Quinta",
+  "Sexta",
+  "Sábado",
+  "Domingo",
+];
+
+const BOTAO_NAVEGACAO =
+  "text-xs px-3 py-2 rounded-lg border border-gray-200 hover:border-[#08364E] text-gray-600 bg-white";
+
+function inicioDaSemana(base: Date) {
+  const d = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+  const dia = d.getDay();
+  d.setDate(d.getDate() + (dia === 0 ? -6 : 1 - dia));
+  return d;
+}
+
+function somarDias(base: Date, n: number) {
+  const d = new Date(base);
+  d.setDate(d.getDate() + n);
+  return d;
+}
+
+function chaveDia(d: Date) {
+  const mes = String(d.getMonth() + 1).padStart(2, "0");
+  const dia = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${mes}-${dia}`;
+}
+
+function formatarDiaMes(d: Date) {
+  return d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+}
 
 function formatarLocalTexto(aula: {
   local: string | null;
@@ -134,7 +186,202 @@ function formatarLocalTexto(aula: {
 }
 
 const CAMPOS_PROXIMA_AULA =
-  "id, data_hora, disciplina, local, status, aluno_id, quantidade_alunos, local_rua, local_numero, local_complemento, local_bairro, local_cidade, local_estado, pin_inicio, pin_fim, hora_entrada_prof, hora_saida_prof, professores(nome, telefone)";
+  "id, data_hora, duracao_minutos, duracao_minutos_real, disciplina, local, status, aluno_id, quantidade_alunos, local_rua, local_numero, local_complemento, local_bairro, local_cidade, local_estado, pin_inicio, pin_fim, hora_entrada_prof, hora_saida_prof, professores(nome, telefone)";
+
+function AgendaSemanalAluno({ alunoId }: { alunoId: string }) {
+  const [semanaOffset, setSemanaOffset] = useState(0);
+  const [aulasSemana, setAulasSemana] = useState<ProximaAula[]>([]);
+  const [carregando, setCarregando] = useState(true);
+
+  const inicio = somarDias(inicioDaSemana(new Date()), semanaOffset * 7);
+
+  useEffect(() => {
+    async function carregar() {
+      setCarregando(true);
+      const ini = somarDias(inicioDaSemana(new Date()), semanaOffset * 7);
+      const fim = somarDias(ini, 7);
+      const iniBusca = new Date(ini.getTime() - 12 * 3600 * 1000);
+      const fimBusca = new Date(fim.getTime() + 12 * 3600 * 1000);
+
+      const { data: principais } = await supabase
+        .from("aulas")
+        .select(CAMPOS_PROXIMA_AULA)
+        .eq("aluno_id", alunoId)
+        .eq("arquivado", false)
+        .neq("status", "cancelada")
+        .gte("data_hora", iniBusca.toISOString())
+        .lt("data_hora", fimBusca.toISOString())
+        .order("data_hora", { ascending: true });
+
+      const { data: participacoes } = await supabase
+        .from("aula_alunos")
+        .select("aula_id")
+        .eq("aluno_id", alunoId);
+
+      let grupoData: any[] = [];
+      const idsGrupo = (participacoes || []).map((p) => p.aula_id);
+      if (idsGrupo.length > 0) {
+        const { data } = await supabase
+          .from("aulas")
+          .select(CAMPOS_PROXIMA_AULA)
+          .in("id", idsGrupo)
+          .eq("arquivado", false)
+          .neq("status", "cancelada")
+          .gte("data_hora", iniBusca.toISOString())
+          .lt("data_hora", fimBusca.toISOString())
+          .order("data_hora", { ascending: true });
+        grupoData = data || [];
+      }
+
+      const todas = [...((principais as any[]) || []), ...grupoData];
+      const unicas = Array.from(
+        new Map(todas.map((a) => [a.id, a])).values(),
+      ) as ProximaAula[];
+
+      const diasValidos = new Set(
+        [0, 1, 2, 3, 4, 5, 6].map((i) => chaveDia(somarDias(ini, i))),
+      );
+
+      const filtradas = unicas
+        .filter((a) => diasValidos.has(chaveDia(new Date(a.data_hora))))
+        .sort(
+          (a, b) =>
+            new Date(a.data_hora).getTime() - new Date(b.data_hora).getTime(),
+        );
+
+      setAulasSemana(filtradas);
+      setCarregando(false);
+    }
+    carregar();
+  }, [alunoId, semanaOffset]);
+
+  const dias = [0, 1, 2, 3, 4, 5, 6].map((i) => somarDias(inicio, i));
+  const hoje = chaveDia(new Date());
+
+  const aulasPorDia: Record<string, ProximaAula[]> = {};
+  aulasSemana.forEach((a) => {
+    const chave = chaveDia(new Date(a.data_hora));
+    if (!aulasPorDia[chave]) aulasPorDia[chave] = [];
+    aulasPorDia[chave].push(a);
+  });
+
+  return (
+    <div className="mb-6">
+      <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+        <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
+          Agenda da semana · {formatarDiaMes(inicio)} a{" "}
+          {formatarDiaMes(somarDias(inicio, 6))}
+        </h2>
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setSemanaOffset((s) => s - 1)}
+            className={BOTAO_NAVEGACAO}
+          >
+            ← semana anterior
+          </button>
+          {semanaOffset !== 0 && (
+            <button
+              type="button"
+              onClick={() => setSemanaOffset(0)}
+              className={BOTAO_NAVEGACAO}
+            >
+              esta semana
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSemanaOffset((s) => s + 1)}
+            className={BOTAO_NAVEGACAO}
+          >
+            próxima semana →
+          </button>
+        </div>
+      </div>
+
+      {carregando ? (
+        <p className="text-sm text-gray-400">Carregando agenda...</p>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2 items-start">
+          {dias.map((dia, i) => {
+            const chave = chaveDia(dia);
+            const doDia = aulasPorDia[chave] || [];
+            const ehHoje = chave === hoje;
+
+            return (
+              <div
+                key={chave}
+                className={`min-w-0 rounded-2xl border bg-white p-3 ${
+                  ehHoje ? "border-[#08364E] shadow-sm" : "border-gray-100"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1 mb-2">
+                  <div>
+                    <p
+                      className={`text-xs font-semibold ${
+                        ehHoje ? "text-[#08364E]" : "text-gray-700"
+                      }`}
+                    >
+                      {NOMES_DIAS[i]}
+                    </p>
+                    <p className="text-[10px] text-gray-400">
+                      {formatarDiaMes(dia)}
+                    </p>
+                  </div>
+                  {ehHoje && (
+                    <span className="text-[10px] bg-[#08364E] text-white px-2 py-0.5 rounded-full">
+                      hoje
+                    </span>
+                  )}
+                </div>
+
+                {doDia.length === 0 ? (
+                  <p className="text-xs text-gray-300">Sem aulas</p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {doDia.map((a) => (
+                      <div
+                        key={a.id}
+                        className="min-w-0 border border-gray-100 rounded-xl p-2 flex flex-col gap-1 bg-gray-50/50"
+                      >
+                        <p className="text-xs font-semibold text-[#08364E]">
+                          {formatarHora(a.data_hora)}
+                        </p>
+                        <p className="text-xs font-medium text-gray-800 break-words">
+                          {a.disciplina || "Aula"}
+                        </p>
+                        {a.professores?.nome && (
+                          <p className="text-[11px] text-gray-500 break-words">
+                            Prof. {a.professores.nome}
+                          </p>
+                        )}
+                        <p className="text-[10px] text-gray-400">
+                          {LABEL_LOCAL_CURTO[a.local || ""] || "—"}
+                          {" · "}
+                          {LABEL_STATUS_AULA[a.status] || a.status}
+                        </p>
+                        {a.local === "online" &&
+                          (a.status === "agendada" ||
+                            a.status === "confirmada") && (
+                            <a
+                              href={`/sala-aula/${a.id}`}
+                              className="mt-1 inline-flex items-center justify-center bg-[#08364E] hover:bg-[#0a4a6a] text-white text-[11px] font-semibold px-2.5 py-1.5 rounded-lg transition-colors text-center"
+                            >
+                              Entrar na Sala →
+                            </a>
+                          )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 type AulaDashboard = AulaPreco & {
   id: string;
@@ -389,6 +636,10 @@ function PainelAluno({ alunoId }: { alunoId: string }) {
 
   return (
     <div className="mb-8">
+      <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">
+        Resumo financeiro e histórico
+      </h2>
+
       <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100 mb-4 flex items-end gap-3 flex-wrap">
         <div className="flex gap-2 flex-wrap">
           <button
@@ -481,7 +732,7 @@ function PainelAluno({ alunoId }: { alunoId: string }) {
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 mb-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-4">
             <div className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100">
               <p className="text-xs text-gray-400 uppercase tracking-wide">Aulas realizadas</p>
               <p className="text-2xl font-bold text-[#08364E] mt-1">{formatarHorasDecimais(horasTotais)}</p>
@@ -672,14 +923,15 @@ export default function SalaDoAlunoPage() {
   async function carregarConteudo(alunoId: string) {
     setCarregandoConteudo(true);
 
-    const agora = new Date().toISOString();
+    // Considera aulas de até 2h atrás caso uma aula on-line esteja em andamento
+    const limiteInicio = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
 
     const { data: aulaPrincipal } = await supabase
       .from("aulas")
       .select(CAMPOS_PROXIMA_AULA)
       .eq("aluno_id", alunoId)
-      .in("status", ["solicitada", "agendada", "confirmada"])
-      .gte("data_hora", agora)
+      .in("status", ["agendada", "confirmada"])
+      .gte("data_hora", limiteInicio)
       .order("data_hora", { ascending: true })
       .limit(1)
       .maybeSingle();
@@ -696,8 +948,8 @@ export default function SalaDoAlunoPage() {
         .from("aulas")
         .select(CAMPOS_PROXIMA_AULA)
         .in("id", idsGrupo)
-        .in("status", ["solicitada", "agendada", "confirmada"])
-        .gte("data_hora", agora)
+        .in("status", ["agendada", "confirmada"])
+        .gte("data_hora", limiteInicio)
         .order("data_hora", { ascending: true })
         .limit(1)
         .maybeSingle();
@@ -879,8 +1131,8 @@ export default function SalaDoAlunoPage() {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <header className="bg-[#08364E] text-white px-6 py-4 flex items-center justify-between">
-        <span className="text-sm font-medium tracking-wide">
+      <header className="bg-[#08364E] text-white px-4 sm:px-6 py-4 flex items-center justify-between">
+        <span className="text-xs sm:text-sm font-medium tracking-wide">
           SALA DO(A) ALUNO(A)
         </span>
         <div className="flex items-center gap-4">
@@ -899,9 +1151,9 @@ export default function SalaDoAlunoPage() {
         </div>
       </header>
 
-      <main className="max-w-2xl mx-auto px-6 py-8">
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
         {alunos.length > 1 && (
-          <div className="flex gap-2 mb-6 flex-wrap">
+          <div className="flex gap-2 mb-5 flex-wrap">
             {alunos.map((a) => (
               <button
                 key={a.id}
@@ -918,32 +1170,49 @@ export default function SalaDoAlunoPage() {
           </div>
         )}
 
-        <h1 className="text-2xl font-semibold text-gray-800 mb-6">
+        <h1 className="text-xl sm:text-2xl font-semibold text-gray-800 mb-5">
           Olá, {alunoAtivo?.nome || "aluno(a)"}!
         </h1>
 
-        {alunoAtivoId && <PainelAluno alunoId={alunoAtivoId} />}
+        {/* 1. AGENDA SEMANAL LOGO NO INÍCIO */}
+        {alunoAtivoId && <AgendaSemanalAluno alunoId={alunoAtivoId} />}
 
+        {/* 2. PRÓXIMA AULA & ENTRADA EXPLÍCITA NA SALA VIRTUAL LOGO ABAIXO */}
         {carregandoConteudo ? (
-          <p className="text-sm text-gray-400">Carregando...</p>
+          <p className="text-sm text-gray-400 mb-6">Carregando próxima aula...</p>
         ) : (
-          <div className="flex flex-col gap-6">
-            <div className="bg-white rounded-2xl p-6 shadow-sm border border-gray-100">
-              <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">
+          <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-gray-100 mb-8">
+            <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+              <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
                 Próxima aula
               </h2>
-              {proximaAula ? (
-                <div>
-                  <p className="text-lg font-semibold text-[#08364E]">
+              <a
+                href="/sala-do-aluno/aulas"
+                className="text-xs text-[#08364E] font-medium hover:underline"
+              >
+                ver todas as aulas →
+              </a>
+            </div>
+
+            {proximaAula ? (
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <p className="text-lg sm:text-xl font-bold text-[#08364E]">
                     {formatarDataHora(proximaAula.data_hora)}
                   </p>
-                  <p className="text-sm text-gray-600 mt-1">
-                    {proximaAula.disciplina || "—"}
+                  <p className="text-sm font-medium text-gray-700">
+                    {proximaAula.disciplina || "Aula"}
                     {proximaAula.professores?.nome &&
-                      ` · com ${proximaAula.professores.nome}`}
+                      ` · com Prof. ${proximaAula.professores.nome}`}
                   </p>
+                  <p className="text-xs text-gray-500">
+                    {formatarLocalTexto(proximaAula)} ·{" "}
+                    {LABEL_STATUS_AULA[proximaAula.status] ||
+                      proximaAula.status}
+                  </p>
+
                   {proximaAula.quantidade_alunos > 1 && (
-                    <div className="bg-blue-50 rounded-lg px-3 py-2 mt-2">
+                    <div className="bg-blue-50 rounded-lg px-3 py-2 mt-2 inline-block">
                       <p className="text-xs text-blue-700 font-medium">
                         Aula em grupo ({proximaAula.quantidade_alunos}{" "}
                         aluno(a)s)
@@ -955,16 +1224,38 @@ export default function SalaDoAlunoPage() {
                       )}
                     </div>
                   )}
-                  <p className="text-xs text-gray-400 mt-1">
-                    {formatarLocalTexto(proximaAula)} ·{" "}
-                    {LABEL_STATUS_AULA[proximaAula.status] ||
-                      proximaAula.status}
-                  </p>
+
+                  {proximaAula.professores?.telefone && (
+                    <div className="pt-1">
+                      <a
+                        href={`https://wa.me/55${proximaAula.professores.telefone.replace(/\D/g, "")}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs sm:text-sm text-green-700 font-medium hover:underline"
+                      >
+                        📞 {formatarTelefone(proximaAula.professores.telefone)}{" "}
+                        (WhatsApp do professor)
+                      </a>
+                    </div>
+                  )}
+                </div>
+
+                {/* Ação principal explícita (Sala Virtual ou PINs) */}
+                <div className="flex flex-col sm:flex-row md:flex-col items-stretch sm:items-center md:items-end gap-3 shrink-0">
+                  {proximaAula.local === "online" && (
+                    <a
+                      href={`/sala-aula/${proximaAula.id}`}
+                      className="inline-flex items-center justify-center gap-2 bg-[#1566A0] hover:bg-[#08364E] text-white text-sm font-semibold px-6 py-3.5 rounded-xl shadow-sm transition-all text-center"
+                    >
+                      <span>🖥️ Entrar na Sala Virtual (Lousa Digital)</span>
+                      <span>→</span>
+                    </a>
+                  )}
 
                   {(proximaAula.local === "espaco_esfera" ||
                     proximaAula.local === "domicilio") &&
                     (proximaAula.pin_inicio || proximaAula.pin_fim) && (
-                      <div className="mt-3 bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-4">
+                      <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 flex items-center justify-between gap-6">
                         <div>
                           <span className="text-[11px] text-slate-500 block">
                             PIN de Início
@@ -983,47 +1274,34 @@ export default function SalaDoAlunoPage() {
                         </div>
                       </div>
                     )}
-
-                  {proximaAula.local === "online" && (
-                    <div className="mt-3">
-                      <a
-                        href={`/sala-aula/${proximaAula.id}`}
-                        className="inline-flex items-center justify-center bg-[#08364E] hover:bg-[#0a4a6a] text-white text-xs font-semibold px-4 py-2.5 rounded-lg transition-colors"
-                      >
-                        Entrar na Sala Online (Lousa Digital) →
-                      </a>
-                    </div>
-                  )}
-
-                  {proximaAula.professores?.telefone && (
-                    <a
-                      href={`https://wa.me/55${proximaAula.professores.telefone.replace(/\D/g, "")}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-block text-sm text-green-700 font-medium hover:underline mt-3"
-                    >
-                      📞 {formatarTelefone(proximaAula.professores.telefone)}{" "}
-                      (WhatsApp do professor)
-                    </a>
-                  )}
                 </div>
-              ) : (
-                <p className="text-sm text-gray-400">
-                  Nenhuma aula agendada no momento.
-                </p>
-              )}
-              <a
-                href="/sala-do-aluno/aulas"
-                className="inline-block text-xs text-[#08364E] font-medium hover:underline mt-4"
-              >
-                ver todas as aulas →
-              </a>
-            </div>
+              </div>
+            ) : (
+              <p className="text-sm text-gray-400">
+                Nenhuma aula agendada no momento.
+              </p>
+            )}
+          </div>
+        )}
 
+        {/* 3. PAINEL FINANCEIRO E GRÁFICOS */}
+        {alunoAtivoId && <PainelAluno alunoId={alunoAtivoId} />}
+
+        {/* 4. RELATÓRIO E COBRANÇAS */}
+        {!carregandoConteudo && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="bg-white rounded-2xl p-6 shadow-sm border border-gray-100">
-              <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">
-                Última aula — relatório
-              </h2>
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                  Última aula — relatório
+                </h2>
+                <a
+                  href="/sala-do-aluno/relatorios"
+                  className="text-xs text-[#08364E] font-medium hover:underline"
+                >
+                  ver todos →
+                </a>
+              </div>
               {relatorio ? (
                 <div className="flex flex-col gap-4">
                   <p className="text-xs text-gray-400">
@@ -1057,12 +1335,6 @@ export default function SalaDoAlunoPage() {
                   Ainda não há relatório disponível.
                 </p>
               )}
-              <a
-                href="/sala-do-aluno/relatorios"
-                className="inline-block text-xs text-[#08364E] font-medium hover:underline mt-4"
-              >
-                ver todos os relatórios →
-              </a>
             </div>
 
             <div className="bg-white rounded-2xl p-6 shadow-sm border border-gray-100">
