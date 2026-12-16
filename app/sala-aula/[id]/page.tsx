@@ -5,6 +5,13 @@ export const dynamic = "force-dynamic";
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import {
+  LISTA_FIGURAS_GEOMETRICAS,
+  renderizarFiguraGeometricaDataUrl,
+  renderizarGraficoDataUrl,
+  type CurvaFuncao,
+  type TipoFiguraGeometrica,
+} from "@/lib/matematicaLousa";
 
 type Ponto = {
   x: number;
@@ -348,6 +355,21 @@ export default function SalaAulaOnlinePage() {
   const [imagemSelecionadaId, setImagemSelecionadaId] = useState(
     null as string | null,
   );
+  const [mostrarPlotador, setMostrarPlotador] = useState(false);
+  const [mostrarFormas, setMostrarFormas] = useState(false);
+  const [curvasPlotador, setCurvasPlotador] = useState<CurvaFuncao[]>([
+    { id: "c1", expressao: "x^2 - 4", cor: "#1D4ED8" },
+  ]);
+  const [xMinPlot, setXMinPlot] = useState("-6");
+  const [xMaxPlot, setXMaxPlot] = useState("6");
+  const [yMinPlot, setYMinPlot] = useState("-6");
+  const [yMaxPlot, setYMaxPlot] = useState("8");
+  const [gradePlot, setGradePlot] = useState(true);
+  const [numerosPlot, setNumerosPlot] = useState(true);
+  const [erroPlotador, setErroPlotador] = useState("");
+  const [mostrarDiagonaisFigura, setMostrarDiagonaisFigura] = useState(false);
+  const [mostrarAlturaFigura, setMostrarAlturaFigura] = useState(true);
+  const [mostrarCentroFigura, setMostrarCentroFigura] = useState(true);
   const [salvandoPdf, setSalvandoPdf] = useState(false);
   const [encerrando, setEncerrando] = useState(false);
   const [statusSync, setStatusSync] = useState("Conectado");
@@ -1064,6 +1086,63 @@ export default function SalaAulaOnlinePage() {
     emitirEstadoRealtime(novoEstado);
   }
 
+  const inserirObjetoGeradoNaLousa = useCallback(
+    (dataUrl: string, largura: number, altura: number) => {
+      const novaImg: ImagemLousa = {
+        id: `math-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        dataUrl,
+        x: Math.round((LARGURA_BASE - largura) / 2),
+        y: Math.round((ALTURA_BASE - altura) / 2),
+        largura,
+        altura,
+      };
+
+      const paginas = [...lousaRef.current.paginas];
+      const pagAtual = { ...paginas[lousaRef.current.paginaAtual] };
+      pagAtual.imagens = [...(pagAtual.imagens || []), novaImg];
+      paginas[lousaRef.current.paginaAtual] = pagAtual;
+
+      const novoEstado = { ...lousaRef.current, paginas };
+      setLousa(novoEstado);
+      setImagemSelecionadaId(novaImg.id);
+      setFerramenta("mover_imagem");
+      emitirEstadoRealtime(novoEstado);
+    },
+    [emitirEstadoRealtime],
+  );
+
+  function handleInserirGrafico() {
+    setErroPlotador("");
+    const res = renderizarGraficoDataUrl({
+      curvas: curvasPlotador,
+      xMin: Number(xMinPlot),
+      xMax: Number(xMaxPlot),
+      yMin: Number(yMinPlot),
+      yMax: Number(yMaxPlot),
+      mostrarGrade: gradePlot,
+      mostrarNumeros: numerosPlot,
+    });
+
+    if (res.erro || !res.dataUrl) {
+      setErroPlotador(res.erro || "Não foi possível gerar o gráfico.");
+      return;
+    }
+
+    inserirObjetoGeradoNaLousa(res.dataUrl, res.largura, res.altura);
+    setMostrarPlotador(false);
+  }
+
+  function handleInserirFigura(tipo: TipoFiguraGeometrica) {
+    const res = renderizarFiguraGeometricaDataUrl(tipo, cor, {
+      mostrarDiagonais: mostrarDiagonaisFigura,
+      mostrarAltura: mostrarAlturaFigura,
+      mostrarCentro: mostrarCentroFigura,
+    });
+    if (!res.dataUrl) return;
+    inserirObjetoGeradoNaLousa(res.dataUrl, res.largura, res.altura);
+    setMostrarFormas(false);
+  }
+
   function removerImagemSelecionada() {
     if (!imagemSelecionadaId) return;
     const paginas = [...lousaRef.current.paginas];
@@ -1698,6 +1777,255 @@ export default function SalaAulaOnlinePage() {
         </div>
       )}
 
+      {/* Modal Plotador de Funções (estilo GeoGebra) */}
+      {mostrarPlotador && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl p-5 max-w-md w-full shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-base font-semibold text-gray-800">
+                📈 Plotar Gráfico de Função
+              </h2>
+              <button
+                type="button"
+                onClick={() => setMostrarPlotador(false)}
+                className="text-gray-400 hover:text-gray-600 text-sm"
+              >
+                ✕
+              </button>
+            </div>
+
+            <p className="text-[11px] text-gray-500 mb-3">
+              Suporta polinômios (<code>x^2 - 4x + 3</code>), raízes (
+              <code>sqrt(x)</code>), trigonométricas (<code>sin(x)</code>,{" "}
+              <code>cos(x)</code>, <code>tan(x)</code>), exponencial (
+              <code>e^x</code>) e logaritmos (<code>ln(x)</code>,{" "}
+              <code>log(x)</code>).
+            </p>
+
+            <div className="space-y-2 mb-3">
+              {curvasPlotador.map((c, idx) => (
+                <div key={c.id} className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={c.cor}
+                    onChange={(e) =>
+                      setCurvasPlotador((prev) =>
+                        prev.map((item) =>
+                          item.id === c.id
+                            ? { ...item, cor: e.target.value }
+                            : item,
+                        ),
+                      )
+                    }
+                    className="h-8 w-8 rounded border border-gray-200 cursor-pointer shrink-0"
+                  />
+                  <span className="text-xs font-semibold text-gray-600 shrink-0">
+                    f{curvasPlotador.length > 1 ? idx + 1 : ""}(x) =
+                  </span>
+                  <input
+                    type="text"
+                    value={c.expressao}
+                    onChange={(e) =>
+                      setCurvasPlotador((prev) =>
+                        prev.map((item) =>
+                          item.id === c.id
+                            ? { ...item, expressao: e.target.value }
+                            : item,
+                        ),
+                      )
+                    }
+                    onKeyDown={(e) =>
+                      e.key === "Enter" && handleInserirGrafico()
+                    }
+                    placeholder="Ex: x^2 - 4"
+                    className="flex-1 border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm font-mono focus:outline-none focus:border-[#08364E]"
+                  />
+                  {curvasPlotador.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCurvasPlotador((prev) =>
+                          prev.filter((item) => item.id !== c.id),
+                        )
+                      }
+                      className="text-xs text-red-500 hover:underline px-1"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              ))}
+
+              {curvasPlotador.length < 4 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const paleta = ["#1D4ED8", "#DC2626", "#15803D", "#7C3AED"];
+                    setCurvasPlotador((prev) => [
+                      ...prev,
+                      {
+                        id: `c-${Date.now()}`,
+                        expressao: "",
+                        cor: paleta[prev.length % paleta.length],
+                      },
+                    ]);
+                  }}
+                  className="text-xs text-[#08364E] font-medium hover:underline"
+                >
+                  + Adicionar outra função no mesmo plano
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-4 gap-2 mb-3 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+              <div>
+                <label className="text-[10px] text-gray-500 block">X mín</label>
+                <input
+                  type="number"
+                  value={xMinPlot}
+                  onChange={(e) => setXMinPlot(e.target.value)}
+                  className="w-full border border-gray-200 rounded px-2 py-1 text-xs bg-white"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-gray-500 block">X máx</label>
+                <input
+                  type="number"
+                  value={xMaxPlot}
+                  onChange={(e) => setXMaxPlot(e.target.value)}
+                  className="w-full border border-gray-200 rounded px-2 py-1 text-xs bg-white"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-gray-500 block">Y mín</label>
+                <input
+                  type="number"
+                  value={yMinPlot}
+                  onChange={(e) => setYMinPlot(e.target.value)}
+                  className="w-full border border-gray-200 rounded px-2 py-1 text-xs bg-white"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-gray-500 block">Y máx</label>
+                <input
+                  type="number"
+                  value={yMaxPlot}
+                  onChange={(e) => setYMaxPlot(e.target.value)}
+                  className="w-full border border-gray-200 rounded px-2 py-1 text-xs bg-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center gap-4 text-xs text-gray-600 mb-3">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={gradePlot}
+                  onChange={(e) => setGradePlot(e.target.checked)}
+                />
+                Mostrar grade
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={numerosPlot}
+                  onChange={(e) => setNumerosPlot(e.target.checked)}
+                />
+                Mostrar números nos eixos
+              </label>
+            </div>
+
+            {erroPlotador && (
+              <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg p-2 mb-3">
+                {erroPlotador}
+              </p>
+            )}
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setMostrarPlotador(false)}
+                className="flex-1 border border-gray-200 text-gray-600 py-2 rounded-xl text-xs font-medium"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleInserirGrafico}
+                className="flex-1 bg-[#08364E] hover:bg-[#0a4a6a] text-white py-2 rounded-xl text-xs font-semibold"
+              >
+                Inserir Gráfico na Lousa
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Formas Geométricas e Eixos Prontos */}
+      {mostrarFormas && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl p-5 max-w-md w-full shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-base font-semibold text-gray-800">
+                📐 Inserir Figura Geométrica
+              </h2>
+              <button
+                type="button"
+                onClick={() => setMostrarFormas(false)}
+                className="text-gray-400 hover:text-gray-600 text-sm"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-3 text-xs text-gray-600 bg-slate-50 p-2.5 rounded-xl border border-slate-200 mb-3">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mostrarDiagonaisFigura}
+                  onChange={(e) => setMostrarDiagonaisFigura(e.target.checked)}
+                />
+                Diagonais tracejadas
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mostrarAlturaFigura}
+                  onChange={(e) => setMostrarAlturaFigura(e.target.checked)}
+                />
+                Altura (h)
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mostrarCentroFigura}
+                  onChange={(e) => setMostrarCentroFigura(e.target.checked)}
+                />
+                Centro / Focos / Raio
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {LISTA_FIGURAS_GEOMETRICAS.map((fig) => (
+                <button
+                  key={fig.id}
+                  type="button"
+                  onClick={() => handleInserirFigura(fig.id)}
+                  className="text-left px-3 py-2.5 rounded-xl border border-gray-200 hover:border-[#08364E] hover:bg-sky-50/50 transition-colors"
+                >
+                  <span className="text-[10px] uppercase tracking-wider text-gray-400 block">
+                    {fig.categoria}
+                  </span>
+                  <span className="text-xs font-semibold text-gray-800">
+                    {fig.nome}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Barra de ferramentas da lousa */}
       <div className="bg-white border-b border-slate-200 px-4 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1768,6 +2096,27 @@ export default function SalaAulaOnlinePage() {
             className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100"
           >
             🖼️ Imagem (ou Ctrl+V)
+          </button>
+
+          <button
+            type="button"
+            disabled={!podeDesenhar}
+            onClick={() => {
+              setErroPlotador("");
+              setMostrarPlotador(true);
+            }}
+            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-blue-200 bg-blue-50 text-[#08364E] hover:bg-blue-100"
+          >
+            📈 Gráfico f(x)
+          </button>
+
+          <button
+            type="button"
+            disabled={!podeDesenhar}
+            onClick={() => setMostrarFormas(true)}
+            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-indigo-200 bg-indigo-50 text-indigo-950 hover:bg-indigo-100"
+          >
+            📐 Formas
           </button>
 
           {(paginaObj?.imagens?.length || 0) > 0 && (
